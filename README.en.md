@@ -10,6 +10,15 @@ The program is in Spanish if Windows is in Spanish, and in English otherwise. Th
 
 ![Horizontal panel](capturas/panel.png)
 
+## Which screen it is for
+
+**Only the 8.8" TURZX / Turing USB screen (1920x480).** It was made and tested with a single unit, the one that
+identifies itself as `chs_88inch.dev1_rom1.90`.
+
+**We do not have any other models**, so we cannot test them or tell whether they work. Other sizes (3.5", 5", 2.1"...)
+are not supported, and an 8.8" screen with a different firmware version might fail. If you try one, please say in
+[Issues](https://github.com/inzar/panel-turzx/issues) which model it is and what happened.
+
 ## What it does
 
 - **Panel:** time and date, current song with cover art, CPU and GPU usage and temperature, and RAM. Horizontal or vertical.

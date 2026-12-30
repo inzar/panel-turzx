@@ -8,6 +8,15 @@ información encima.
 
 ![Panel horizontal](capturas/panel.png)
 
+## Para qué pantalla es
+
+**Solo para la TURZX / Turing de 8,8" por USB (1920x480).** Está hecho y probado con una única pantalla, la que se
+identifica como `chs_88inch.dev1_rom1.90`.
+
+**No tenemos otros modelos**, así que no podemos probarlos ni saber si funcionan. Los de otros tamaños (3,5", 5",
+2,1"...) no están soportados, y una de 8,8" con otra versión interna podría fallar. Si pruebas alguna, cuenta en
+[Issues](https://github.com/inzar/panel-turzx/issues) qué modelo es y qué ha pasado.
+
 ## Qué hace
 
 - **Panel:** hora y fecha, canción con carátula, uso y temperatura de CPU y GPU, y RAM. En horizontal o en vertical.
