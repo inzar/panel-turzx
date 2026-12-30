@@ -65,7 +65,7 @@ Queda en `target\release\panel-turzx.exe`.
 Pulsa el icono junto al reloj:
 
 - **Panel:** vuelve al panel.
-- **Vídeo:** elegir, añadir, editar los recuadros o borrar.
+- **Vídeo:** elegir, añadir, editar los recuadros o borrar, uno o todos.
 - **Postura:** horizontal, vertical y las dos al revés. Un vídeo se pone del revés al momento, con el mismo archivo; para
   pasarlo de horizontal a vertical hace falta otro, porque se ve otra parte de la imagen.
 

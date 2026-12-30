@@ -2,7 +2,7 @@
 
 Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL-3.0-or-later), sin garantía.
 
-**Novedades:** un vídeo se pone del revés al momento desde *Postura*, sin convertirlo otra vez ni guardar otro archivo. Pasarlo de horizontal a vertical sigue necesitando otro.
+**Novedades:** se pueden borrar todos los vídeos de la pantalla de una vez, desde *Vídeo → Borrar vídeo → Borrar todos*.
 
 **Para qué pantalla es:** solo la de 8,8" (1920x480). Está probado con una única pantalla, `chs_88inch.dev1_rom1.90`. No tenemos otros modelos, así que no podemos probarlos: los de otros tamaños no están soportados, y una de 8,8" con otra versión interna podría fallar.
 
@@ -20,7 +20,7 @@ Para añadir vídeos hace falta ffmpeg. En una ventana de Terminal: `winget inst
 
 Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-or-later), with no warranty.
 
-**What is new:** a video can be flipped upside down instantly from *Orientation*, without converting it again or storing another file. Switching it between horizontal and vertical still needs another one.
+**What is new:** all the videos on the screen can be deleted at once, from *Video → Delete video → Delete all*.
 
 **Which screen it is for:** only the 8.8" one (1920x480). It has been tested with a single unit, `chs_88inch.dev1_rom1.90`. We do not have any other models, so we cannot test them: other sizes are not supported, and an 8.8" screen with a different firmware version might fail.
 

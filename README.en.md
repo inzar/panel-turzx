@@ -67,7 +67,7 @@ The program is created at `target\release\panel-turzx.exe`.
 Click the icon next to the clock:
 
 - **Panel:** back to the panel.
-- **Video:** choose, add, edit the boxes or delete.
+- **Video:** choose, add, edit the boxes or delete, one or all.
 - **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped
   instantly, using the same file; switching it between horizontal and vertical needs another one, because a different
   part of the picture is shown.

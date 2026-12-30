@@ -61,6 +61,7 @@ const CERRAR: usize = 2;
 const ANADIR: usize = 3;
 const CON_DATOS: usize = 4;
 const PARAR: usize = 5;
+const BORRAR_TODOS: usize = 6;
 const GIRO: usize = 10;
 const PRIMERO: usize = 100;
 const BORRAR: usize = 10_000;
@@ -225,14 +226,30 @@ fn editar(i: usize) {
     });
 }
 
-/// La lista puede haber cambiado con el menú abierto: se borra el vídeo que se nombra en la pregunta.
-fn borrar(hwnd: HWND, i: usize) {
-    let Some(ruta) = ESTADO.lock().unwrap().videos.get(i).cloned() else { return };
-    let nombre = ruta.rsplit('/').next().unwrap_or(&ruta);
-    let pregunta = HSTRING::from(trf!("¿Borrar «{nombre}» de la pantalla?\n\nNo se puede deshacer.", "Delete “{nombre}” from the screen?\n\nThis cannot be undone."));
+/// Uno, o todos con None. La lista puede haber cambiado con el menú abierto: se borra lo que dice la pregunta.
+fn borrar(hwnd: HWND, cual: Option<usize>) {
+    let mut rutas = ESTADO.lock().unwrap().videos.clone();
+    if let Some(i) = cual {
+        rutas = rutas.get(i).cloned().into_iter().collect();
+    }
+    let pregunta = HSTRING::from(match rutas.as_slice() {
+        [] => return,
+        [ruta] => {
+            let nombre = ruta.rsplit('/').next().unwrap_or(ruta);
+            trf!("¿Borrar «{nombre}» de la pantalla?\n\nNo se puede deshacer.", "Delete “{nombre}” from the screen?\n\nThis cannot be undone.")
+        }
+        _ => trf!(
+            "¿Borrar los {} vídeos de la pantalla?\n\nTambién se pierde dónde colocaste sus recuadros. No se puede deshacer.",
+            "Delete all {} videos from the screen?\n\nThe layout of their boxes is lost too. This cannot be undone.",
+            rutas.len()
+        ),
+    });
     let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, &HSTRING::from(programa_nombre()), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) };
     if r == IDYES {
-        pedir(Pedido::Borrar(ruta));
+        if rutas.len() > 1 {
+            pedir(Pedido::Panel); // no esperar a que le toque al que se está viendo
+        }
+        rutas.into_iter().for_each(|ruta| pedir(Pedido::Borrar(ruta)));
     }
 }
 
@@ -309,6 +326,10 @@ fn menu(hwnd: HWND) -> Result<()> {
             if !e.videos.is_empty() {
                 AppendMenuW(videos, MF_SEPARATOR, 0, None)?;
             }
+            if e.videos.len() > 1 {
+                AppendMenuW(borrables, MF_SEPARATOR, 0, None)?;
+                AppendMenuW(borrables, MF_STRING, BORRAR_TODOS, &HSTRING::from(tr("Borrar todos…", "Delete all…")))?;
+            }
             AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
         }
         AppendMenuW(videos, marca(DATOS.load(Relaxed)), CON_DATOS, &HSTRING::from(tr("Información encima", "Info on top")))?;
@@ -353,8 +374,9 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             CON_DATOS => pedir(Pedido::Datos),
             n @ GIRO..=13 => girar(hwnd, (n - GIRO) as u8),
             PARAR => CANCELAR.store(true, Relaxed),
+            BORRAR_TODOS => borrar(hwnd, None),
             n if n >= EDITAR => editar(n - EDITAR),
-            n if n >= BORRAR => borrar(hwnd, n - BORRAR),
+            n if n >= BORRAR => borrar(hwnd, Some(n - BORRAR)),
             n => {
                 // shortcut: si la lista cambia con el menú abierto puede salir otro vídeo; guardar la del menú si molesta
                 let v = n.checked_sub(PRIMERO).and_then(|i| ESTADO.lock().unwrap().videos.get(i).cloned());
