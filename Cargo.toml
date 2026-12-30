@@ -1,0 +1,25 @@
+[package]
+name = "panel-turzx"
+version = "0.1.0"
+edition = "2024"
+default-run = "panel-turzx"
+license = "GPL-3.0-or-later"
+description = "Panel y vídeos para la pantalla USB TURZX de 8,8 pulgadas en Windows"
+readme = "README.md"
+
+[dependencies]
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+serde_json = "1"
+serialport = { version = "4", default-features = false }
+windows = { version = "0.62", features = [
+    "Foundation", "Media_Control", "Storage_Streams",
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Console",
+    "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort" # si falla el hilo del panel, que no quede el icono solo

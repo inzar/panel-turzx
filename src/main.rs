@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Panel para la TURZX de 8,8": hora, lo que suena y estado del PC.
+//!
+//!   panel-turzx                     muestra el panel, y un icono junto al reloj para elegir un vídeo
+//!   panel-turzx --segundos 20       lo muestra 20 s
+//!   panel-turzx --imagen foto.png   lo guarda como imagen, sin usar la pantalla
+//!
+//! La temperatura de la CPU sale de LibreHardwareMonitor, abierto como administrador y con su
+//! servidor web en 127.0.0.1:8085; si no está abierto, ese dato aparece como "—".
+// Sin consola: no se ve ventana, y un Ctrl+C no corta un envío a medias (atasca la pantalla)
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod datos;
+mod diseno;
+mod icono;
+mod recorte;
+
+use ab_glyph::{Font, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, point};
+use datos::{Cpu, Musica, Radeon, que_suena, ram, temp_cpu};
+use diseno::{Diseno, MUSICA, Reproductor};
+use icono::Pedido;
+use image::{Rgb, RgbImage, imageops};
+use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios};
+use std::io::ErrorKind;
+use std::sync::OnceLock;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Sesiones;
+use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+
+type Color = Rgb<u8>;
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+type Letra = PxScaleFont<FontVec>;
+
+const CARRIL: Color = Rgb([38, 43, 54]);
+const TEXTO: Color = Rgb([240, 242, 246]);
+const SUAVE: Color = Rgb([146, 154, 170]);
+const ACENTO: Color = Rgb([64, 196, 170]);
+const ALERTA: Color = Rgb([240, 96, 72]);
+const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const MESES: [&str; 12] = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+    "noviembre", "diciembre",
+];
+const ZONAS: [(u32, u32); 3] = [(0, 540), (540, 1400), (1400, ANCHO)]; // se comparan y envían por separado
+const _: () = assert!((1400 - 540) * (ALTO * 4 + 5) <= MAX_PARCIAL);
+
+/// Punto del texto que cae en la coordenada y.
+enum Y {
+    Arriba,
+    Medio,
+    Base,
+}
+
+struct Letras {
+    hora: Letra,
+    num: Letra,
+    fecha: Letra,
+    titulo: Letra,
+    artista: Letra,
+    peq: Letra,
+}
+
+fn fuente(nombre: &str, tam: f32) -> Res<Letra> {
+    let f = FontVec::try_from_vec(std::fs::read(format!("C:/Windows/Fonts/{nombre}.ttf"))?)?;
+    // ab_glyph mide de ascendente a descendente; el tamaño de letra habitual es el del cuadratín
+    let escala = tam * f.height_unscaled() / f.units_per_em().ok_or("fuente sin tamaño")?;
+    Ok(f.into_scaled(PxScale::from(escala)))
+}
+
+impl Letras {
+    fn new(escala: f32) -> Res<Self> {
+        let fuente = |nombre: &str, tam: f32| fuente(nombre, tam * escala);
+        Ok(Letras {
+            hora: fuente("bahnschrift", 200.0)?,
+            num: fuente("bahnschrift", 46.0)?,
+            fecha: fuente("segoeui", 40.0)?,
+            titulo: fuente("seguisb", 44.0)?,
+            artista: fuente("segoeui", 34.0)?,
+            peq: fuente("bahnschrift", 30.0)?,
+        })
+    }
+}
+
+/// Japonés, coreano y chino, por orden de preferencia. Vienen con Windows; se leen la primera vez que hacen falta.
+static OTRAS: [(&str, OnceLock<Option<FontVec>>); 3] =
+    [("YuGothM.ttc", OnceLock::new()), ("malgun.ttf", OnceLock::new()), ("msyh.ttc", OnceLock::new())];
+
+/// La fuente que tiene esa letra: la pedida o una de las OTRAS.
+fn fuente_de(c: char, f: &Letra) -> Option<&FontVec> {
+    let tiene = |v: &&FontVec| v.glyph_id(c).0 != 0;
+    let leer = |nombre: &str| FontVec::try_from_vec_and_index(std::fs::read(format!("C:/Windows/Fonts/{nombre}")).ok()?, 0).ok();
+    let otras = OTRAS.iter().filter_map(|(nombre, v)| v.get_or_init(|| leer(nombre)).as_ref());
+    Some(&f.font).filter(tiene).or_else(|| otras.into_iter().find(tiene))
+}
+
+/// Tamaño del cuadratín por cada unidad de escala de ab_glyph.
+fn cuadratin(f: &FontVec) -> f32 {
+    f.units_per_em().unwrap_or(1.0) / f.height_unscaled()
+}
+
+/// Fuente, letra y posición x de cada una, y ancho total.
+fn colocar<'a>(texto: &str, f: &'a Letra) -> (Vec<(&'a FontVec, Glyph)>, f32) {
+    let (mut x, mut previa, mut salida) = (0.0, None, Vec::new());
+    for c in texto.chars() {
+        let v = fuente_de(c, f).unwrap_or(&f.font);
+        let escala = PxScale::from(f.scale.y * cuadratin(&f.font) / cuadratin(v));
+        let (g, con) = (v.glyph_id(c), v.as_scaled(escala));
+        x += previa.filter(|p: &(&FontVec, _)| std::ptr::eq(p.0, v)).map_or(0.0, |p| con.kern(p.1, g));
+        salida.push((v, g.with_scale_and_position(escala, point(x, 0.0))));
+        x += con.h_advance(g);
+        previa = Some((v, g));
+    }
+    (salida, x)
+}
+
+fn ancho(texto: &str, f: &Letra) -> f32 {
+    colocar(texto, f).1
+}
+
+fn mezclar(img: &mut RgbImage, x: i32, y: i32, color: Color, parte: f32) {
+    if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y))
+        && let Some(p) = img.get_pixel_mut_checked(x, y)
+    {
+        for i in 0..3 {
+            p[i] = (p[i] as f32 + (color[i] as f32 - p[i] as f32) * parte.clamp(0.0, 1.0)).round() as u8;
+        }
+    }
+}
+
+/// `alinear`: 0 = x es la izquierda del texto, 0.5 = el centro, 1 = la derecha.
+fn escribir(img: &mut RgbImage, (x, alinear): (f32, f32), (y, ancla): (f32, Y), texto: &str, color: Color, f: &Letra) {
+    let base = match ancla {
+        Y::Arriba => y + f.ascent(),
+        Y::Medio => y + (f.ascent() + f.descent()) / 2.0,
+        Y::Base => y,
+    };
+    let (letras, total) = colocar(texto, f);
+    for (v, mut g) in letras {
+        g.position = point(x - total * alinear + g.position.x, base.round());
+        if let Some(o) = v.outline_glyph(g) {
+            let r = o.px_bounds().min;
+            o.draw(|px, py, c| mezclar(img, r.x as i32 + px as i32, r.y as i32 + py as i32, color, c));
+        }
+    }
+}
+
+/// Quita emojis, caracteres invisibles y lo que ninguna fuente tiene, que saldría como cuadros.
+fn limpio(texto: &str, f: &Letra) -> String {
+    let visible = |c: &char| {
+        c.is_whitespace()
+            || !matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{ffff}' | '\u{1f000}'..='\u{1faff}' | '\u{e0000}'..)
+                && fuente_de(*c, f).is_some()
+    };
+    texto.chars().filter(visible).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Trozos que no se pueden partir, con su espacio delante. El japonés y el chino se parten entre letras,
+/// pero sin empezar línea con un cierre ni acabarla con una apertura.
+fn trozos(texto: &str) -> Vec<String> {
+    let suelta = |c: char| matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}');
+    let cierra = |c: char| "、。，．・：；？！」』）】〉》〕］｝〜～ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ,.!?:;)]}…".contains(c);
+    let abre = |c: char| "「『（【〈《〔［｛([{".contains(c);
+    let mut salida: Vec<String> = Vec::new();
+    let mut previa = ' ';
+    for c in texto.chars() {
+        let corte = c == ' ' || (previa != ' ' && (suelta(previa) || suelta(c)) && !cierra(c) && !abre(previa));
+        match salida.last_mut() {
+            Some(s) if !corte => s.push(c),
+            _ => salida.push(c.into()),
+        }
+        previa = c;
+    }
+    salida
+}
+
+fn lineas(texto: &str, f: &Letra, max_ancho: f32, maximo: usize) -> Vec<String> {
+    let mut salida = vec![String::new()];
+    for trozo in trozos(texto) {
+        let ultima = salida.last_mut().unwrap();
+        let junta = format!("{ultima}{trozo}").trim().to_string();
+        if ultima.is_empty() || ancho(&junta, f) <= max_ancho {
+            *ultima = junta;
+        } else {
+            salida.push(trozo.trim().to_string());
+        }
+    }
+    if salida.len() > maximo {
+        salida.truncate(maximo);
+        salida[maximo - 1].push('…');
+    }
+    for linea in &mut salida {
+        while ancho(linea, f) > max_ancho {
+            *linea = linea.trim_end_matches('…').to_string();
+            linea.pop();
+            linea.push('…');
+        }
+    }
+    salida
+}
+
+fn reloj(s: f64) -> String {
+    let s = s as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Barra con los extremos redondos.
+fn pastilla(img: &mut RgbImage, x0: i32, x1: i32, y: i32, alto: i32, color: Color) {
+    let radio = alto as f32 / 2.0;
+    for py in y..y + alto {
+        for px in x0..x1 {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let lejos = (cx - cx.clamp(x0 as f32 + radio, x1 as f32 - radio)).hypot(cy - y as f32 - radio);
+            mezclar(img, px, py, color, radio + 0.5 - lejos);
+        }
+    }
+}
+
+fn barra(img: &mut RgbImage, x0: i32, x1: i32, y: i32, alto: i32, parte: f64, color: Color) {
+    pastilla(img, x0, x1, y, alto, CARRIL);
+    let lleno = ((x1 - x0) as f64 * parte.clamp(0.0, 1.0)) as i32;
+    if lleno >= alto {
+        pastilla(img, x0, x0 + lleno, y, alto, color);
+    }
+}
+
+/// Nombre, valor, unidad y límite a partir del cual la barra avisa.
+type Dato = (&'static str, Option<f64>, &'static str, f64);
+
+/// La hora, los datos del PC o la música, en el orden de diseno::NOMBRES y con las letras ya a esa escala.
+fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>, l: &Letras) -> RgbImage {
+    let mut img = RgbImage::from_pixel(w as u32, h as u32, FONDO);
+    let i = &mut img;
+    let escala = diseno::escala(cual, w, h) as f32;
+    let e = |v: f32| v * escala;
+    if cual == 0 {
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        // centros de la hora y de la fecha
+        let (a, b) = if diseno::hora(w, h).0 { ((cx - e(265.0), cy), (cx + e(245.0), cy)) } else { ((cx, cy - e(40.0)), (cx, cy + e(110.0))) };
+        let hora = format!("{:02}:{:02}", ahora.wHour, ahora.wMinute);
+        escribir(i, (a.0, 0.5), (a.1, Y::Medio), &hora, TEXTO, &l.hora);
+        let (dia, mes) = (DIAS[ahora.wDayOfWeek as usize], MESES[ahora.wMonth as usize - 1]);
+        let fecha = format!("{dia}, {} de {mes}", ahora.wDay);
+        escribir(i, (b.0, 0.5), (b.1, Y::Medio), &fecha, SUAVE, &l.fecha);
+        return img;
+    }
+    if cual == MUSICA {
+        if let Some(m) = musica {
+            reproductor(i, m, l, &diseno::reproductor(w, h));
+        }
+        return img;
+    }
+    let (columnas, _) = diseno::columnas(w, h);
+    let (cw, ch) = (w as f32 / columnas as f32, h as f32 / 5usize.div_ceil(columnas) as f32);
+    for (n, (nombre, valor, unidad, limite)) in datos.iter().enumerate() {
+        let (x0, x1) = ((n % columnas) as f32 * cw + e(20.0), (n % columnas + 1) as f32 * cw - e(20.0));
+        let y = (n / columnas) as f32 * ch + (ch - e(84.0)) / 2.0;
+        let texto = valor.map_or("—".to_string(), |v| format!("{v:.0} {unidad}"));
+        let v = valor.unwrap_or(0.0);
+        escribir(i, (x0, 0.0), (y + e(52.0), Y::Base), nombre, SUAVE, &l.peq);
+        escribir(i, (x1, 1.0), (y + e(52.0), Y::Base), &texto, TEXTO, &l.num);
+        let color = if v >= *limite { ALERTA } else { ACENTO };
+        barra(i, x0 as i32, x1 as i32, (y + e(66.0)) as i32, e(12.0).max(3.0) as i32, v / 100.0, color);
+    }
+    img
+}
+
+/// Lo que suena.
+fn reproductor(i: &mut RgbImage, m: &Musica, l: &Letras, r: &Reproductor) {
+    let e = |v: f32| v * r.escala as f32;
+    let (cx, cy, lado) = (r.caratula.0 as i64, r.caratula.1 as i64, r.caratula.2 as u32);
+    match &m.caratula {
+        Some(c) if c.width() == lado => imageops::replace(i, c, cx, cy),
+        Some(c) => imageops::replace(i, &imageops::resize(c, lado, lado, imageops::FilterType::Triangle), cx, cy),
+        None => imageops::replace(i, &RgbImage::from_pixel(lado, lado, CARRIL), cx, cy),
+    }
+    let (x, y0, ancho) = (r.texto.0 as f32, r.texto.1 as f32, r.ancho as f32);
+    let mut y = y0;
+    for linea in lineas(&limpio(&m.titulo, &l.titulo), &l.titulo, ancho, r.lineas) {
+        escribir(i, (x, 0.0), (y, Y::Arriba), &linea, TEXTO, &l.titulo);
+        y += e(56.0);
+    }
+    let artista = &lineas(&limpio(&m.artista, &l.artista), &l.artista, ancho, 1)[0];
+    escribir(i, (x, 0.0), (y + e(8.0), Y::Arriba), artista, SUAVE, &l.artista);
+    if m.total > 0.0 {
+        let (pos, fin, yb) = (m.posicion(), x + ancho, y0 + e(r.barra as f32));
+        let color = if m.suena { ACENTO } else { SUAVE };
+        barra(i, x as i32, fin as i32, yb as i32, e(12.0).max(3.0) as i32, pos / m.total, color);
+        escribir(i, (x, 0.0), (yb + e(28.0), Y::Arriba), &reloj(pos), SUAVE, &l.peq);
+        escribir(i, (fin, 1.0), (yb + e(28.0), Y::Arriba), &reloj(m.total), SUAVE, &l.peq);
+    }
+}
+
+/// La hora, los datos y la música colocados para un vídeo.
+struct Capa {
+    diseno: Diseno,
+    letras: [Letras; 3],
+}
+
+impl Capa {
+    fn new(diseno: Diseno) -> Res<Self> {
+        let letras = |i: usize| Letras::new(diseno::escala(i, diseno.cajas[i].w, diseno.cajas[i].h) as f32);
+        Ok(Capa { letras: [letras(0)?, letras(1)?, letras(2)?], diseno })
+    }
+
+    /// Imagen horizontal para la pantalla; solo importan las zonas de diseno.encima().
+    fn dibujar(&self, ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>) -> RgbImage {
+        self.girar(self.derecha(ahora, datos, musica))
+    }
+
+    /// Tal como se mira.
+    fn derecha(&self, ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>) -> RgbImage {
+        let (w, h) = self.diseno.lienzo();
+        let mut img = RgbImage::from_pixel(w, h, FONDO);
+        for i in self.diseno.puestas(musica.is_some()) {
+            let (x, y, ..) = self.diseno.rect(i);
+            let c = self.diseno.cajas[i];
+            let b = bloque(i, (c.w, c.h), ahora, datos, musica, &self.letras[i]);
+            imageops::replace(&mut img, &b, x as i64, y as i64);
+        }
+        img
+    }
+
+    fn girar(&self, img: RgbImage) -> RgbImage {
+        match self.diseno.giro {
+            0 => img,
+            1 => imageops::rotate90(&img),
+            2 => imageops::rotate180(&img),
+            _ => imageops::rotate270(&img),
+        }
+    }
+}
+
+/// El panel, en la postura de la capa.
+fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
+    let mut img = capa.derecha(ahora, datos, None); // en el panel la música tiene su propio sitio
+    let i = &mut img;
+    let l = &capa.letras[1]; // los datos del panel van a escala 1, igual que la música
+    // esquinas de la carátula y del texto, y centro del hueco entre la hora y los datos
+    let (caratula, texto, centro) = if capa.diseno.giro % 2 == 0 {
+        ((570.0, 70.0, 340.0), (940.0, 70.0), (970.0, 240.0))
+    } else {
+        ((70.0, 530.0, 340.0), (30.0, 910.0), (240.0, 895.0))
+    };
+    if let Some(m) = musica {
+        reproductor(i, m, l, &Reproductor { escala: 1.0, caratula, texto, ancho: 420.0, lineas: 3, barra: 280.0 });
+    } else {
+        escribir(i, (centro.0, 0.5), (centro.1, Y::Medio), "No suena nada", SUAVE, &l.artista);
+    }
+    capa.girar(img)
+}
+
+fn enviar_cambios(p: &mut Pantalla, anterior: &RgbImage, actual: &RgbImage) -> std::io::Result<u32> {
+    let mut enviados = 0;
+    for zona in ZONAS.into_iter().filter_map(|z| cambios(anterior, actual, z)) {
+        p.parcial(actual, zona)?;
+        enviados += 1;
+    }
+    Ok(enviados)
+}
+
+fn enviar(pantalla: &mut Option<Pantalla>, anterior: &RgbImage, actual: &RgbImage) -> std::io::Result<u32> {
+    let Some(p) = pantalla else {
+        let p = pantalla.insert(Pantalla::new()?);
+        p.completa(actual)?;
+        icono::ESTADO.lock().unwrap().videos = p.videos()?;
+        return Ok(0);
+    };
+    enviar_cambios(p, anterior, actual)
+}
+
+/// Al suspender el PC o soltar el cable.
+fn esperar(pantalla: &mut Option<Pantalla>, e: std::io::Error) {
+    println!("Sin pantalla, reintento en 5 s: {e}");
+    *pantalla = None;
+    sleep(Duration::from_secs(5));
+}
+
+/// Lo que hay puesto cuando se ve un vídeo.
+struct Puesto {
+    ruta: String,
+    capa: Capa,
+    /// Lo último que se dibujó encima; None si hay que mandarlo entero.
+    encima: Option<RgbImage>,
+    cuadros: u64,
+}
+
+impl Puesto {
+    fn new(ruta: String) -> Res<Self> {
+        Ok(Puesto { capa: Capa::new(diseno::leer(&ruta))?, ruta, encima: None, cuadros: 0 })
+    }
+
+    /// Mantiene el vídeo en marcha y al día lo de encima. Error si la pantalla no responde o se ha parado.
+    fn vigilar(&mut self, pantalla: &mut Option<Pantalla>, datos: Option<&[Dato]>, musica: Option<&Musica>) -> std::io::Result<()> {
+        if pantalla.is_none() {
+            let mut p = Pantalla::new()?;
+            p.reproducir(&self.ruta)?;
+            *pantalla = Some(p);
+            self.encima = None;
+            self.cuadros = u64::MAX; // la primera lectura puede ser 0
+        }
+        let p = pantalla.as_mut().unwrap();
+        if let Some(datos) = datos {
+            let img = self.capa.dibujar(&unsafe { GetLocalTime() }, datos, musica);
+            let zonas = Some(self.capa.diseno.encima(musica.is_some()));
+            if p.encima != zonas {
+                self.encima = None; // la transparencia cambia también donde el color sigue igual
+                p.encima = zonas;
+            }
+            match &self.encima {
+                Some(antes) => drop(enviar_cambios(p, antes, &img)?),
+                None => p.completa(&img)?,
+            }
+            self.encima = Some(img);
+        }
+        let ahora = p.fotogramas()?;
+        if ahora == self.cuadros {
+            return Err(std::io::Error::other("El vídeo se ha parado"));
+        }
+        self.cuadros = ahora;
+        Ok(())
+    }
+}
+
+fn conectada(pantalla: &mut Option<Pantalla>) -> std::io::Result<&mut Pantalla> {
+    if pantalla.is_none() {
+        *pantalla = Some(Pantalla::new()?);
+    }
+    Ok(pantalla.as_mut().unwrap())
+}
+
+fn borrar(pantalla: &mut Option<Pantalla>, ruta: &str) -> std::io::Result<()> {
+    let p = conectada(pantalla)?;
+    p.borrar(ruta)?;
+    let _ = diseno::guardar(ruta, None); // si queda escrito no molesta
+    let _ = std::fs::remove_file(diseno::vista(ruta));
+    icono::ESTADO.lock().unwrap().videos = p.videos()?;
+    Ok(())
+}
+
+/// Sube un vídeo ya convertido y devuelve su ruta en la pantalla.
+fn subir(pantalla: &mut Option<Pantalla>, archivo: &std::path::Path, nombre: &str) -> std::io::Result<String> {
+    let p = conectada(pantalla)?;
+    let ruta = p.subir(archivo, nombre, |parte| icono::progreso("Subiendo vídeo", parte))?;
+    icono::ESTADO.lock().unwrap().videos = p.videos()?;
+    Ok(ruta)
+}
+
+fn main() -> Res<()> {
+    let (mut segundos, mut imagen) = (f64::INFINITY, None);
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let valor = args.next().ok_or("falta un valor")?;
+        match a.as_str() {
+            "--segundos" => segundos = valor.parse()?,
+            "--imagen" => imagen = Some(valor),
+            _ => return Err(format!("opción desconocida: {a}").into()),
+        }
+    }
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }?;
+    if imagen.is_some() {
+        return trabajar(segundos, imagen, channel().1);
+    }
+    icono::mostrar(move |pedidos| {
+        if let Err(e) = trabajar(segundos, None, pedidos) {
+            eprintln!("{e}");
+        }
+    })?;
+    Ok(())
+}
+
+/// Muestra el panel, o el vídeo que se pida, hasta que se pide salir.
+fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) -> Res<()> {
+    let (mut capa, gestor) = (Capa::new(diseno::leer(diseno::PANEL))?, Sesiones::RequestAsync()?.join()?);
+    let (gpu, mut cpu) = (Radeon::new(), Cpu::default());
+    cpu.leer();
+    sleep(Duration::from_millis(200)); // la CPU se mide entre dos lecturas
+
+    let (inicio, mut lectura) = (Instant::now(), None::<Instant>);
+    let (mut musica, mut datos, mut pantalla, mut enviados) = (None, Vec::new(), None, 0);
+    let mut anterior = RgbImage::new(ANCHO, ALTO);
+    let mut video = None::<Puesto>;
+    while !icono::SALIR.load(Relaxed) && inicio.elapsed().as_secs_f64() < segundos {
+        if let Ok(pedido) = pedidos.try_recv() {
+            match pedido {
+                Pedido::Panel => video = None,
+                Pedido::Video(ruta) => video = Some(Puesto::new(ruta)?),
+                Pedido::Colocado(ruta) => {
+                    if let Some(v) = video.as_mut().filter(|v| v.ruta == ruta) {
+                        v.capa = Capa::new(diseno::leer(&ruta))?;
+                        v.encima = None;
+                    }
+                    continue; // el vídeo sigue por donde iba
+                }
+                Pedido::Girar => {
+                    capa = Capa::new(diseno::leer(diseno::PANEL))?;
+                    continue; // con un vídeo puesto se verá al volver al panel
+                }
+                Pedido::Datos => {
+                    icono::DATOS.fetch_xor(true, Relaxed);
+                    if video.is_none() {
+                        continue;
+                    }
+                }
+                Pedido::Borrar(ruta) => {
+                    let puesto = video.as_ref().is_some_and(|v| v.ruta == ruta);
+                    if puesto {
+                        video = None;
+                        pantalla = None; // conectar de nuevo lo para antes de borrarlo
+                    }
+                    let nueva = pantalla.is_none();
+                    let r = borrar(&mut pantalla, &ruta);
+                    if let Err(e) = &r {
+                        icono::avisar(&e.to_string());
+                    }
+                    if r.is_ok() && !nueva {
+                        continue; // lo que se está viendo sigue igual
+                    }
+                }
+                Pedido::Subir(archivo, nombre, eleccion) => {
+                    match subir(&mut pantalla, &archivo, &nombre) {
+                        Ok(ruta) => {
+                            let guardado = diseno::guardar(&ruta, Some(&eleccion.diseno));
+                            icono::avisar(&guardado.map_or_else(|e| format!("No se pudo guardar dónde va la información: {e}"), |_| "Vídeo listo.".into()));
+                            let vista = diseno::vista(&ruta);
+                            let _ = std::fs::create_dir_all(vista.with_file_name(""));
+                            let _ = eleccion.vista.save(vista); // sin ella se coloca sobre un fondo liso
+                            video = Some(Puesto::new(ruta)?);
+                        }
+                        Err(e) => icono::avisar(&e.to_string()),
+                    }
+                    icono::acabar(&archivo);
+                }
+            }
+            icono::ESTADO.lock().unwrap().actual = video.as_ref().map(|v| v.ruta.clone());
+            pantalla = None; // al conectar de nuevo, la pantalla para lo que tuviera puesto
+            lectura = None;
+        }
+        if lectura.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            lectura = Some(Instant::now());
+            let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA]);
+            musica = if se_ve { que_suena(&gestor).ok() } else { None };
+            let (uso, temp) = gpu.as_ref().map_or((None, None), Radeon::leer);
+            datos = vec![
+                ("CPU", cpu.leer(), "%", 90.0),
+                ("TEMP CPU", temp_cpu(), "°C", 85.0),
+                ("GPU", uso, "%", 101.0),
+                ("TEMP GPU", temp, "°C", 85.0),
+                ("RAM", ram(), "%", 90.0),
+            ];
+        }
+        if let Some(v) = &mut video {
+            match v.vigilar(&mut pantalla, icono::DATOS.load(Relaxed).then_some(&datos), musica.as_ref()) {
+                Ok(()) => sleep(Duration::from_millis(500)),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    icono::avisar(&e.to_string());
+                    video = None;
+                    icono::ESTADO.lock().unwrap().actual = None;
+                }
+                Err(e) => esperar(&mut pantalla, e),
+            }
+            continue;
+        }
+        let actual = dibujar(&unsafe { GetLocalTime() }, musica.as_ref(), &datos, &capa);
+        if let Some(ruta) = imagen {
+            actual.save(ruta)?;
+            println!("{datos:?}");
+            return Ok(());
+        }
+        match enviar(&mut pantalla, &anterior, &actual) {
+            Ok(n) => enviados += n,
+            Err(e) => esperar(&mut pantalla, e),
+        }
+        anterior = actual;
+        sleep(Duration::from_millis(200));
+    }
+    println!("Panel cerrado: {enviados} actualizaciones en {:.0} s", inicio.elapsed().as_secs_f64());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capa_girada() {
+        let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
+        let l = Letras::new(1.0).unwrap();
+        assert!(ancho("miércoles, 30 de septiembre", &l.fecha) < 530.0); // la fecha más larga cabe
+        for giro in 0..4 {
+            let capa = Capa::new(Diseno::nuevo(giro)).unwrap();
+            let titulo = "palabra ".repeat(40);
+            let m = Musica { artista: titulo.clone(), titulo, caratula: None, suena: false, pos: 50.0, total: 100.0, leido: 0 };
+            let img = capa.dibujar(&ahora, &[("CPU", Some(50.0), "%", 90.0)], Some(&m));
+            assert_eq!(img.dimensions(), (ANCHO, ALTO));
+            // todo lo dibujado cae dentro de los recuadros, y en los tres hay algo
+            let encima = capa.diseno.encima(true);
+            let mut hay = [0; 3];
+            for (x, y, _) in img.enumerate_pixels().filter(|p| p.2 != &FONDO) {
+                let i = encima.zonas.iter().position(|r| (r.0..r.2).contains(&x) && (r.1..r.3).contains(&y));
+                hay[i.expect("fuera de los recuadros")] += 1;
+            }
+            assert!(hay.iter().all(|n| *n > 1000), "giro {giro}: {hay:?}");
+            // la zona opaca es justo la carátula
+            let (a, b, c, d) = encima.opaca;
+            assert!((a..c).all(|x| (b..d).all(|y| *img.get_pixel(x, y) == CARRIL)), "giro {giro}");
+            // en el panel, la música no pisa la hora ni los datos
+            let panel = dibujar(&ahora, Some(&m), &[("CPU", Some(50.0), "%", 90.0)], &capa);
+            assert_eq!(panel.dimensions(), (ANCHO, ALTO));
+            for (a, b, c, d) in capa.diseno.encima(false).zonas {
+                assert!((a..c).all(|x| (b..d).all(|y| panel.get_pixel(x, y) == img.get_pixel(x, y))), "giro {giro}");
+            }
+            assert!(panel.pixels().filter(|p| **p == CARRIL).count() > 340 * 340, "giro {giro}");
+        }
+    }
+
+    #[test]
+    fn cajas_de_cualquier_forma() {
+        let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
+        let datos = [("TEMP CPU", Some(100.0), "°C", 90.0); 5];
+        let titulo = "palabra ".repeat(40);
+        let m = Musica { artista: titulo.clone(), titulo, caratula: None, suena: false, pos: 50.0, total: 100.0, leido: 0 };
+        for w in [160.0, 300.0, 480.0, 900.0, 1920.0] {
+            for h in [90.0, 200.0, 480.0, 900.0, 1920.0] {
+                for i in 0..3 {
+                    let l = Letras::new(diseno::escala(i, w, h) as f32).unwrap();
+                    let b = bloque(i, (w, h), &ahora, &datos, Some(&m), &l);
+                    let (bw, bh) = b.dimensions();
+                    let borde = b.enumerate_pixels().filter(|(x, y, p)| (*x == 0 || *y == 0 || x + 1 == bw || y + 1 == bh) && **p != FONDO).count();
+                    assert_eq!(borde, 0, "caja {i} de {w}x{h}: toca el borde");
+                    assert!(b.pixels().any(|p| *p != FONDO));
+                }
+                let r = diseno::reproductor(w, h);
+                let (x, y, lado) = r.caratula;
+                assert!(x >= 0.0 && y >= 0.0 && lado > 20.0 && x + lado <= w && y + lado <= h, "carátula en {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn textos() {
+        assert_eq!(reloj(3725.0), "1:02:05");
+        let f = fuente("seguisb", 44.0).unwrap();
+        assert_eq!(limpio("Hola 🎄 ñ\u{200b}\u{fe0f}", &f), "Hola ñ");
+        // japonés, coreano, chino simplificado, ruso y griego se quedan enteros
+        for texto in ["米津玄師, 宇多田ヒカル", "「残酷な天使のテーゼ」", "방탄소년단 봄날", "周杰伦 说好不哭", "Кино Ωμέγα"] {
+            assert_eq!(limpio(texto, &f), texto);
+            assert!(ancho(texto, &f) > 100.0);
+        }
+        // sin espacios también se reparte en líneas, sin perder letras ni empezar por un cierre
+        let largo = "「残酷な天使のテーゼ」、少年よ神話になれ。";
+        let l = lineas(largo, &f, 420.0, 3);
+        assert!(l.len() > 1 && l.concat() == largo, "{l:?}");
+        assert!(l.iter().all(|t| ancho(t, &f) <= 420.0 && !t.starts_with(['、', '。', '」', 'ー']) && !t.ends_with('「')), "{l:?}");
+        assert_eq!(trozos("uno (dos) tres"), ["uno", " (dos)", " tres"]);
+        for texto in ["palabra ".repeat(40), "x".repeat(200)] {
+            let l = lineas(&texto, &f, 420.0, 3);
+            assert!(l.len() <= 3 && l.last().unwrap().ends_with('…'));
+            assert!(l.iter().all(|t| ancho(t, &f) <= 420.0));
+        }
+    }
+}

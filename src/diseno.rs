@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Dónde van la hora, los datos y la música sobre cada vídeo, cuáles se ven, y cómo está puesta la pantalla. Se guarda en el PC.
+use panel_turzx::pantalla::{ALTO, ANCHO, Encima, Zona};
+use serde_json::{Map, Value, json};
+use std::io;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Antes las cajas se guardaban como una escala sobre este ancho y alto.
+const TAMANOS: [(f64, f64); 3] = [(530.0, 340.0), (460.0, 420.0), (830.0, 380.0)];
+pub const NOMBRES: [&str; 3] = ["Hora", "Datos", "Música"];
+pub const MUSICA: usize = 2;
+/// Con este nombre se guarda la postura del panel; los vídeos acaban en .mp4.
+pub const PANEL: &str = "panel";
+pub const GIROS: [&str; 4] = ["horizontal", "vertical", "horizontal al revés", "vertical al revés"];
+pub const MINIMO: (f64, f64) = (160.0, 90.0);
+static ARCHIVO: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caja {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Columnas en que se reparten los cinco datos, y escala de las letras: lo que las deje más grandes.
+pub fn columnas(w: f64, h: f64) -> (usize, f64) {
+    let escala = |c: usize| (w / (300.0 * c as f64)).min(h / (84.0 * 5usize.div_ceil(c) as f64));
+    (1..=5).map(|c| (c, escala(c))).fold((1, 0.0), |a, b| if b.1 > a.1 { b } else { a })
+}
+
+/// Si la fecha va al lado de la hora en vez de debajo, y escala de las letras.
+pub fn hora(w: f64, h: f64) -> (bool, f64) {
+    let (debajo, al_lado) = ((w / 530.0).min(h / 340.0), (w / 1020.0).min(h / 200.0));
+    (al_lado > debajo, al_lado.max(debajo))
+}
+
+/// Dónde va cada cosa en el recuadro de la música.
+pub struct Reproductor {
+    pub escala: f64,
+    /// x, y, lado.
+    pub caratula: (f64, f64, f64),
+    pub texto: (f64, f64),
+    pub ancho: f64,
+    /// Las que puede ocupar el título.
+    pub lineas: usize,
+    /// De lo alto del texto a la barra, a escala 1.
+    pub barra: f64,
+}
+
+/// Carátula al lado; en una tira muy ancha, más pequeña y con el título en una línea; en vertical, arriba.
+pub fn reproductor(w: f64, h: f64) -> Reproductor {
+    if w / h <= 0.95 {
+        let e = (w / 460.0).min(h / 560.0);
+        let lado = (w - 40.0 * e).min(h - 400.0 * e);
+        let y = (h - lado - 400.0 * e) / 2.0 + 20.0 * e;
+        let texto = (20.0 * e, y + lado + 20.0 * e);
+        return Reproductor { escala: e, caratula: ((w - lado) / 2.0, y, lado), texto, ancho: w - 40.0 * e, lineas: 3, barra: 280.0 };
+    }
+    let (alto, minimo, lado, lineas, barra) = if w / h >= 3.2 { (200.0, 560.0, 160.0, 1, 116.0) } else { (380.0, 710.0, 340.0, 3, 280.0) };
+    let e = (h / alto).min(w / minimo);
+    let (x, y) = ((lado + 50.0) * e, (h - alto * e) / 2.0 + 20.0 * e);
+    Reproductor { escala: e, caratula: (20.0 * e, y, lado * e), texto: (x, y), ancho: w - x - 20.0 * e, lineas, barra }
+}
+
+/// Escala de las letras de una caja de ese tamaño.
+pub fn escala(i: usize, w: f64, h: f64) -> f64 {
+    match i {
+        0 => hora(w, h).1,
+        MUSICA => reproductor(w, h).escala,
+        _ => columnas(w, h).1,
+    }
+}
+
+/// Las posiciones son sobre la pantalla tal como se mira: 1920x480, o 480x1920 si está de pie.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diseno {
+    /// Cuartos de vuelta a la derecha hasta la posición horizontal normal.
+    pub giro: u8,
+    /// En el orden de NOMBRES.
+    pub cajas: [Caja; 3],
+    pub visibles: [bool; 3],
+    /// Archivo del PC del que salió el vídeo; vacío si no se sabe.
+    pub origen: String,
+}
+
+impl Diseno {
+    pub fn nuevo(giro: u8) -> Self {
+        let caja = |x, y, w, h| Caja { x, y, w, h };
+        let cajas = if giro % 2 == 0 {
+            [caja(5.0, 70.0, 530.0, 340.0), caja(1430.0, 20.0, 460.0, 420.0), caja(711.0, 245.0, 498.0, 228.0)]
+        } else {
+            [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0)]
+        };
+        Diseno { giro: giro % 4, cajas, visibles: [true; 3], origen: String::new() }
+    }
+
+    /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.
+    pub fn con_giro(self, giro: u8) -> Self {
+        let nuevo = Diseno::nuevo(giro);
+        let cajas = if (self.giro + giro) % 2 == 0 { self.cajas } else { nuevo.cajas };
+        Diseno { giro: nuevo.giro, cajas, ..self }
+    }
+
+    /// Ancho y alto de la pantalla tal como se mira.
+    pub fn lienzo(&self) -> (u32, u32) {
+        if self.giro % 2 == 0 { (ANCHO, ALTO) } else { (ALTO, ANCHO) }
+    }
+
+    /// Mueve y cambia de tamaño una caja sin que se salga de la pantalla.
+    pub fn poner(&mut self, i: usize, nueva: Caja) {
+        let (w, h) = self.lienzo();
+        let dentro = |v: f64, minimo: f64, maximo: f64| v.clamp(minimo, maximo).floor();
+        let (cw, ch) = (dentro(nueva.w, MINIMO.0, w as f64), dentro(nueva.h, MINIMO.1, h as f64));
+        self.cajas[i] = Caja { x: dentro(nueva.x, 0.0, w as f64 - cw), y: dentro(nueva.y, 0.0, h as f64 - ch), w: cw, h: ch };
+    }
+
+    /// Cambia el tamaño de una caja sin cambiar su forma.
+    pub fn agrandar(&mut self, i: usize, parte: f64) {
+        let ((w, h), c) = (self.lienzo(), self.cajas[i]);
+        let parte = parte.max(MINIMO.0 / c.w).max(MINIMO.1 / c.h).min(w as f64 / c.w).min(h as f64 / c.h);
+        self.poner(i, Caja { w: c.w * parte, h: c.h * parte, ..c });
+    }
+
+    pub fn rect(&self, i: usize) -> Zona {
+        let c = self.cajas[i];
+        (c.x as u32, c.y as u32, (c.x + c.w) as u32, (c.y + c.h) as u32)
+    }
+
+    /// Una zona de lo que se mira, en la imagen horizontal que se manda a la pantalla.
+    fn girada(&self, (x0, y0, x1, y1): Zona) -> Zona {
+        let (w, h) = self.lienzo();
+        match self.giro {
+            0 => (x0, y0, x1, y1),
+            1 => (h - y1, x0, h - y0, x1),
+            2 => (w - x1, h - y1, w - x0, h - y0),
+            _ => (y0, w - x1, y1, w - x0),
+        }
+    }
+
+    /// Las cajas que se ven; la de la música, solo si `suena` algo.
+    pub fn puestas(&self, suena: bool) -> impl Iterator<Item = usize> {
+        (0..3).filter(move |&i| self.visibles[i] && (i != MUSICA || suena))
+    }
+
+    /// Lo que tapa el vídeo.
+    pub fn encima(&self, suena: bool) -> Encima {
+        let zonas: Vec<_> = self.puestas(suena).map(|i| self.girada(self.rect(i))).collect();
+        let ((x, y, ..), c) = (self.rect(MUSICA), self.cajas[MUSICA]);
+        let (cx, cy, lado) = reproductor(c.w, c.h).caratula;
+        let (x, y) = (x + cx as u32, y + cy as u32);
+        let opaca = (x, y, x + lado as u32, y + lado as u32);
+        Encima { zonas, opaca: if suena && self.visibles[MUSICA] { self.girada(opaca) } else { Zona::default() } }
+    }
+
+    fn a_json(&self) -> Value {
+        json!({ "giro": self.giro, "cajas": self.cajas.map(|c| [c.x, c.y, c.w, c.h]), "visibles": self.visibles, "origen": self.origen })
+    }
+
+    fn de_json(v: &Value) -> Option<Self> {
+        let mut d = Diseno::nuevo(v["giro"].as_u64()? as u8);
+        d.origen = v["origen"].as_str().unwrap_or_default().into();
+        for i in 0..3 {
+            d.visibles[i] = v["visibles"][i].as_bool().unwrap_or(true);
+            let n = |j: usize| v["cajas"][i][j].as_f64();
+            if i == MUSICA && v["cajas"][i].is_null() {
+                continue; // guardado antes de que hubiera música
+            }
+            let (w, h) = match n(3) {
+                Some(h) => (n(2)?, h),
+                None => (TAMANOS[i].0 * n(2)?, TAMANOS[i].1 * n(2)?),
+            };
+            d.poner(i, Caja { x: n(0)?, y: n(1)?, w, h });
+        }
+        Some(d)
+    }
+}
+
+fn carpeta() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("panel-turzx")
+}
+
+fn todos() -> Map<String, Value> {
+    let texto = std::fs::read(carpeta().join("disenos.json")).unwrap_or_default();
+    serde_json::from_slice(&texto).unwrap_or_default()
+}
+
+fn nombre(ruta: &str) -> &str {
+    ruta.rsplit('/').next().unwrap_or(ruta)
+}
+
+/// `ruta` es la del vídeo en la pantalla. Si no se guardó nada para él, el de siempre.
+pub fn leer(ruta: &str) -> Diseno {
+    todos().get(nombre(ruta)).and_then(Diseno::de_json).unwrap_or_else(|| Diseno::nuevo(0))
+}
+
+/// Si dos vídeos guardados salen del mismo archivo. Sin saber el archivo se mira el nombre, quitando el -2 de los repetidos.
+fn mismo((a, da): (&str, &Diseno), (b, db): (&str, &Diseno)) -> bool {
+    if !da.origen.is_empty() && !db.origen.is_empty() {
+        return da.origen == db.origen;
+    }
+    let base = |r| {
+        let n: &str = nombre(r).trim_end_matches(".mp4");
+        n.rsplit_once('-').filter(|(_, fin)| !fin.is_empty() && fin.bytes().all(|c| c.is_ascii_digit())).map_or(n, |(n, _)| n).to_string()
+    };
+    base(a) == base(b)
+}
+
+/// El vídeo guardado más nuevo que es el mismo que `ruta` pero en esa postura.
+pub fn version(videos: &[String], ruta: &str, giro: u8) -> Option<String> {
+    let este = leer(ruta);
+    videos.iter().rev().find(|v| {
+        let d = leer(v);
+        d.giro == giro && mismo((v, &d), (ruta, &este))
+    }).cloned()
+}
+
+/// None para olvidarlo.
+pub fn guardar(ruta: &str, diseno: Option<&Diseno>) -> io::Result<()> {
+    let _turno = ARCHIVO.lock().unwrap();
+    let mut t = todos();
+    match diseno {
+        Some(d) => t.insert(nombre(ruta).into(), d.a_json()),
+        None => t.remove(nombre(ruta)),
+    };
+    let (final_, nuevo) = (carpeta().join("disenos.json"), carpeta().join("disenos.json.nuevo"));
+    std::fs::create_dir_all(carpeta())?;
+    std::fs::write(&nuevo, serde_json::to_vec_pretty(&t)?)?;
+    std::fs::rename(nuevo, final_)
+}
+
+/// Imagen del vídeo ya recortado, para colocar las cajas más tarde.
+pub fn vista(ruta: &str) -> PathBuf {
+    let seguro: String = nombre(ruta).chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    carpeta().join("vistas").join(seguro + ".png")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cajas_dentro_de_la_pantalla() {
+        for giro in 0..4 {
+            let mut d = Diseno::nuevo(giro);
+            assert_eq!(Diseno::de_json(&d.a_json()).unwrap(), d); // las de serie ya caben
+            for (x, y, w, h) in [(-50.0, -9.0, 1.0, 1.0), (9999.0, 9999.0, 9e4, 9e4), (333.3, 77.7, 400.7, 111.1), (9999.0, 9999.0, 170.0, 470.0)] {
+                for i in 0..3 {
+                    d.poner(i, Caja { x, y, w, h });
+                }
+                assert!(d.encima(true).zonas.iter().all(|&(a, b, c, e)| a < c && b < e && c <= ANCHO && e <= ALTO), "{d:?}");
+            }
+        }
+        assert!(Diseno::de_json(&json!({ "giro": 1 })).is_none());
+        let viejo = Diseno::de_json(&json!({ "giro": 0, "cajas": [[11.0, 9.0, 0.4], [1699.0, 12.0, 0.45]] })).unwrap();
+        assert_eq!((viejo.cajas[0], viejo.cajas[2]), (Caja { x: 11.0, y: 9.0, w: 212.0, h: 136.0 }, Diseno::nuevo(0).cajas[2]));
+        let mut grande = viejo.clone();
+        grande.agrandar(0, 1.5);
+        assert_eq!((grande.cajas[0].w, grande.cajas[0].h), (318.0, 204.0));
+        grande.agrandar(0, 100.0);
+        assert!(grande.cajas[0].h == 480.0 && (grande.cajas[0].w - 748.0).abs() < 3.0);
+        let mut d = Diseno { visibles: [false, true, true], ..viejo };
+        assert_eq!(Diseno::de_json(&d.a_json()).unwrap(), d);
+        assert_eq!((d.encima(true).zonas.len(), d.encima(false).zonas.len()), (2, 1));
+        let de_pie = d.clone().con_giro(3);
+        assert_eq!((de_pie.cajas, de_pie.visibles), (Diseno::nuevo(3).cajas, d.visibles));
+        assert_eq!(d.clone().con_giro(2).cajas, d.cajas);
+        let de = |origen: &str| Diseno { origen: origen.into(), ..Diseno::nuevo(0) };
+        assert!(mismo(("/v/uno.mp4", &de("")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));
+        assert!(!mismo(("/v/uno.mp4", &de("C:/otro/uno.mkv")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));
+        assert!(!mismo(("/v/uno.mp4", &de("")), ("/v/uno-dos.mp4", &de(""))));
+        d.visibles = [false; 3];
+        assert!(d.encima(true) == Encima::default());
+    }
+}

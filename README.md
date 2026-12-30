@@ -1,0 +1,93 @@
+# Panel para la TURZX de 8,8"
+
+**Software libre** para Windows que sustituye al programa original de la pantalla USB TURZX / Turing Smart Screen
+de 8,8" (1920x480). Muestra la hora, lo que suena y el estado del PC, y reproduce vídeos de fondo con esa
+información encima.
+
+*Free Windows replacement for the original software of the TURZX / Turing 8.8" USB screen: clock, now playing,
+PC stats and video backgrounds. The interface and the code comments are in Spanish.*
+
+![Panel horizontal](capturas/panel.png)
+
+## Qué hace
+
+- **Panel:** hora y fecha, canción con carátula, uso y temperatura de CPU y GPU, y RAM. En horizontal o en vertical.
+- **Vídeos de fondo:** los convierte, los sube a la pantalla (o a su tarjeta SD) y los reproduce en bucle.
+- **Editor:** eliges qué franja del vídeo se ve, y mueves, estiras u ocultas la hora, los datos y la música.
+- **Icono junto al reloj:** desde ahí se maneja todo. No hay ventana principal.
+- Escribe títulos en japonés, coreano y chino con las fuentes que ya trae Windows.
+
+![Editor de vídeo](capturas/editor.png)
+
+## Qué necesita para funcionar
+
+| | Para qué | ¿Obligatorio? |
+|---|---|---|
+| Windows 11 | En Windows 10 no se ha probado | Sí |
+| Pantalla TURZX de 8,8" por USB | **Solo probado con `chs_88inch.dev1_rom1.90`**; otros modelos pueden no funcionar | Sí |
+| [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio | Compilar el programa; después ya no hacen falta | Para compilar |
+| [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Añadir vídeos | Solo para vídeos |
+| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | Temperatura de la CPU (Ryzen). Abierto como administrador y con su servidor web en el puerto 8085 | No |
+| Gráfica AMD con su controlador | Uso y temperatura de la GPU | No |
+| Tarjeta microSD en la pantalla | Guardar más vídeos: sin ella caben unos 68 MB | No |
+
+Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
+
+## Instalar
+
+```
+git clone https://github.com/inzar/panel-turzx
+cd panel-turzx
+cargo build --release
+```
+
+Queda en `target\release\panel-turzx.exe`. Cierra antes el programa original: solo uno puede usar la pantalla.
+Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
+
+## Usar
+
+Pulsa el icono junto al reloj:
+
+- **Panel:** vuelve al panel.
+- **Vídeo:** elegir, añadir, editar los recuadros o borrar.
+- **Postura:** horizontal, vertical y las dos al revés. Cada postura de un vídeo es otro archivo en la pantalla.
+
+En el editor, los recuadros se alinean solos; con Mayús se mueven libres.
+
+Los ajustes se guardan en `%LOCALAPPDATA%\panel-turzx`.
+
+## Límites conocidos
+
+- Mientras sube un vídeo, la pantalla se queda quieta, y la subida no se puede cancelar.
+- Al reiniciar se ve el panel, no el último vídeo.
+- Los vídeos se reproducen sin sonido.
+- `espejo.exe`, que copia una ventana en la pantalla, es experimental.
+
+## Pruebas
+
+`cargo test`. Las que usan la pantalla o ffmpeg van aparte, con el panel cerrado:
+`cargo test --release --lib -- --ignored --test-threads=1`
+
+## Créditos
+
+El protocolo de la pantalla está tomado de
+[turing-smart-screen-python](https://github.com/mathoudebine/turing-smart-screen-python) (GPL-3.0-or-later).
+Para entender los vídeos y la tarjeta SD se consultaron también
+[turing-smart-screen-cli](https://github.com/phstudy/turing-smart-screen-cli),
+[go-turing-smart-screen](https://github.com/aleksclark/go-turing-smart-screen),
+[turing-smart-screen (C#)](https://github.com/usausa/turing-smart-screen),
+[turing-system-monitor-rs](https://github.com/Dexyonise/turing-system-monitor-rs),
+[glimmer](https://github.com/Osiriz/glimmer), [lcdmuse](https://github.com/Phenix704/lcdmuse),
+[trx-screen](https://github.com/Vaeli0s/trx-screen), [luzeira](https://github.com/eriik-rz/luzeira),
+[libre-panel](https://github.com/syntensa/libre-panel), [MiraLite](https://github.com/julian-schulte/MiraLite) y
+[turing-screen](https://github.com/alexwbaule/turing-screen).
+
+Proyecto no oficial, sin relación con el fabricante. Hecho con ayuda de Claude Code.
+
+## Licencia: software libre
+
+Puedes usar este programa para lo que quieras, estudiarlo, modificarlo y compartirlo, con o sin cambios.
+Si distribuyes una versión, tiene que seguir siendo libre: con la misma licencia y con su código fuente.
+
+Se publica bajo la [Licencia Pública General de GNU, versión 3 o posterior](LICENSE) (GPL-3.0-or-later),
+sin garantía de ningún tipo.
