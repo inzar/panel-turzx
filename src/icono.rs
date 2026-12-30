@@ -2,6 +2,8 @@
 //! Icono junto al reloj de Windows, con un menú para elegir qué sale en la pantalla.
 use crate::diseno::{self, Diseno};
 use crate::recorte;
+use panel_turzx::idioma::tr;
+use panel_turzx::trf;
 use panel_turzx::video::{convertir, nombre_seguro};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
@@ -53,7 +55,6 @@ static VENTANA: AtomicIsize = AtomicIsize::new(0);
 pub static SALIR: AtomicBool = AtomicBool::new(false);
 static BARRA_CREADA: AtomicU32 = AtomicU32::new(0);
 
-const NOMBRE: &str = "Pantalla TURZX";
 const AVISO: u32 = WM_APP + 1;
 const PANEL: usize = 1;
 const CERRAR: usize = 2;
@@ -78,6 +79,10 @@ fn dibujo() -> Result<HICON> {
     unsafe { CreateIcon(None, 32, 32, 1, 32, [0u8; 128].as_ptr(), bgra.as_ptr()) }
 }
 
+fn programa_nombre() -> &'static str {
+    tr("Pantalla TURZX", "TURZX screen")
+}
+
 fn datos(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
 }
@@ -94,7 +99,7 @@ fn copiar(destino: &mut [u16], texto: &str) {
 pub fn avisar(texto: &str) {
     let mut d = datos(HWND(VENTANA.load(Relaxed) as _));
     d.uFlags = NIF_INFO;
-    copiar(&mut d.szInfoTitle, NOMBRE);
+    copiar(&mut d.szInfoTitle, programa_nombre());
     copiar(&mut d.szInfo, texto);
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
 }
@@ -124,15 +129,18 @@ fn pedir(p: Pedido) {
 }
 
 /// Pide un vídeo del PC.
-fn escoger(hwnd: HWND, titulo: PCWSTR) -> Option<PathBuf> {
+fn escoger(hwnd: HWND, titulo: &str) -> Option<PathBuf> {
+    let titulo = HSTRING::from(titulo);
+    let (tipos, todos) = tr(("Vídeos", "Todos los archivos"), ("Videos", "All files"));
+    let filtro = HSTRING::from(format!("{tipos}\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif\0{todos}\0*.*\0"));
     let mut ruta = [0u16; 4096];
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrFilter: w!("Vídeos\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif\0Todos los archivos\0*.*\0"),
+        lpstrFilter: PCWSTR(filtro.as_ptr()),
         lpstrFile: PWSTR(ruta.as_mut_ptr()),
         nMaxFile: ruta.len() as u32,
-        lpstrTitle: titulo,
+        lpstrTitle: PCWSTR(titulo.as_ptr()),
         Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
@@ -147,7 +155,7 @@ fn anadir(hwnd: HWND) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
-    match escoger(hwnd, w!("Vídeo para la pantalla")) {
+    match escoger(hwnd, tr("Vídeo para la pantalla", "Video for the screen")) {
         Some(origen) => preparar(origen, Diseno::nuevo(diseno::leer(diseno::PANEL).giro)),
         None => ANADIENDO.store(false, Relaxed),
     }
@@ -158,7 +166,7 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
     let diseno = Diseno { origen: origen.to_string_lossy().into(), ..diseno };
     std::thread::spawn(move || {
         let listo = std::env::temp_dir().join("panel-turzx.mp4");
-        *PROGRESO.lock().unwrap() = "Eligiendo qué parte se ve…".into();
+        *PROGRESO.lock().unwrap() = tr("Eligiendo qué parte se ve…", "Choosing what is shown…").into();
         let eleccion = match recorte::elegir(&origen, DATOS.load(Relaxed), diseno) {
             Ok(Some(eleccion)) => eleccion,
             Ok(None) => return acabar(&listo),
@@ -169,10 +177,10 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
         };
         CANCELAR.store(false, Relaxed);
         CONVIRTIENDO.store(true, Relaxed);
-        *PROGRESO.lock().unwrap() = "Convirtiendo vídeo…".into(); // hasta el primer porcentaje, o si no se sabe cuánto dura
-        rotular("Convirtiendo vídeo…");
-        avisar("Convirtiendo el vídeo. Deja el ratón sobre el icono o abre el menú para ver cuánto lleva.");
-        let r = convertir(&origen, &listo, eleccion.corte, eleccion.diseno.giro, &CANCELAR, |parte| progreso("Convirtiendo vídeo", parte));
+        *PROGRESO.lock().unwrap() = tr("Convirtiendo vídeo…", "Converting video…").into(); // hasta el primer porcentaje, o si no se sabe cuánto dura
+        rotular(tr("Convirtiendo vídeo…", "Converting video…"));
+        avisar(tr("Convirtiendo el vídeo. Deja el ratón sobre el icono o abre el menú para ver cuánto lleva.", "Converting the video. Hover over the icon or open the menu to see the progress."));
+        let r = convertir(&origen, &listo, eleccion.corte, eleccion.diseno.giro, &CANCELAR, |parte| progreso(tr("Convirtiendo vídeo", "Converting video"), parte));
         match r {
             Ok(()) => pedir(Pedido::Subir(listo, nombre_seguro(&origen), eleccion)),
             Err(e) => {
@@ -189,7 +197,7 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
 /// Ya no hace falta el archivo convertido: se puede añadir otro vídeo.
 pub fn acabar(listo: &Path) {
     let _ = std::fs::remove_file(listo);
-    rotular(NOMBRE);
+    rotular(programa_nombre());
     ANADIENDO.store(false, Relaxed);
 }
 
@@ -199,7 +207,7 @@ fn editar(i: usize) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
-    *PROGRESO.lock().unwrap() = "Editando los recuadros…".into();
+    *PROGRESO.lock().unwrap() = tr("Editando los recuadros…", "Editing the boxes…").into();
     std::thread::spawn(move || {
         let vista = image::open(diseno::vista(&ruta)).ok().map(|i| i.into_rgb8());
         let r = recorte::colocar(&etiqueta(&ruta), vista, diseno::leer(&ruta)).and_then(|d| match d {
@@ -217,8 +225,8 @@ fn editar(i: usize) {
 fn borrar(hwnd: HWND, i: usize) {
     let Some(ruta) = ESTADO.lock().unwrap().videos.get(i).cloned() else { return };
     let nombre = ruta.rsplit('/').next().unwrap_or(&ruta);
-    let pregunta = HSTRING::from(format!("¿Borrar «{nombre}» de la pantalla?\n\nNo se puede deshacer."));
-    let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, w!("Pantalla TURZX"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) };
+    let pregunta = HSTRING::from(trf!("¿Borrar «{nombre}» de la pantalla?\n\nNo se puede deshacer.", "Delete “{nombre}” from the screen?\n\nThis cannot be undone."));
+    let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, &HSTRING::from(programa_nombre()), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) };
     if r == IDYES {
         pedir(Pedido::Borrar(ruta));
     }
@@ -243,14 +251,17 @@ fn girar(hwnd: HWND, giro: u8) {
         return pedir(Pedido::Video(v));
     }
     if ANADIENDO.swap(true, Relaxed) {
-        return avisar("Ya se está preparando un vídeo. Cambia la postura de este cuando acabe.");
+        return avisar(tr("Ya se está preparando un vídeo. Cambia la postura de este cuando acabe.", "A video is already being prepared. Change this one's orientation when it finishes."));
     }
     let guardado = Some(PathBuf::from(&actual.origen)).filter(|o| o.is_file());
-    let buscar = if guardado.is_some() { "" } else { "\n\nTendrás que elegir el archivo original." };
-    let postura = diseno::GIROS[giro as usize];
-    let pregunta = HSTRING::from(format!("Este vídeo no está preparado para la postura «{postura}».\n¿Prepararlo ahora? Se guardará como otro vídeo.{buscar}"));
-    let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, w!("Pantalla TURZX"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) };
-    let origen = if r == IDYES { guardado.or_else(|| escoger(hwnd, w!("Elige el vídeo original"))) } else { None };
+    let buscar = if guardado.is_some() { "" } else { tr("\n\nTendrás que elegir el archivo original.", "\n\nYou will have to choose the original file.") };
+    let postura = diseno::giros()[giro as usize];
+    let pregunta = HSTRING::from(trf!(
+        "Este vídeo no está preparado para la postura «{postura}».\n¿Prepararlo ahora? Se guardará como otro vídeo.{buscar}",
+        "This video is not prepared for the “{postura}” orientation.\nPrepare it now? It will be saved as another video.{buscar}"
+    ));
+    let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, &HSTRING::from(programa_nombre()), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) };
+    let origen = if r == IDYES { guardado.or_else(|| escoger(hwnd, tr("Elige el vídeo original", "Choose the original video"))) } else { None };
     match origen {
         Some(origen) => preparar(origen, actual.con_giro(giro)),
         None => ANADIENDO.store(false, Relaxed),
@@ -267,7 +278,7 @@ fn poner(hwnd: HWND) {
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = AVISO;
     d.hIcon = dibujo().unwrap_or_default();
-    copiar(&mut d.szTip, NOMBRE);
+    copiar(&mut d.szTip, programa_nombre());
     // al iniciar sesión puede no haber barra de tareas todavía; se repite cuando avisa "TaskbarCreated"
     let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
     let _ = unsafe { DestroyIcon(d.hIcon) };
@@ -290,28 +301,28 @@ fn menu(hwnd: HWND) -> Result<()> {
             if !e.videos.is_empty() {
                 AppendMenuW(videos, MF_SEPARATOR, 0, None)?;
             }
-            AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, w!("Vídeo"))?;
+            AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
         }
-        AppendMenuW(videos, marca(DATOS.load(Relaxed)), CON_DATOS, w!("Información encima"))?;
+        AppendMenuW(videos, marca(DATOS.load(Relaxed)), CON_DATOS, &HSTRING::from(tr("Información encima", "Info on top")))?;
         if ANADIENDO.load(Relaxed) {
             AppendMenuW(videos, MF_GRAYED, ANADIR, &HSTRING::from(PROGRESO.lock().unwrap().as_str()))?;
         } else {
-            AppendMenuW(videos, MF_STRING, ANADIR, w!("Añadir vídeo…"))?;
+            AppendMenuW(videos, MF_STRING, ANADIR, &HSTRING::from(tr("Añadir vídeo…", "Add video…")))?;
         }
         if CONVIRTIENDO.load(Relaxed) {
-            AppendMenuW(videos, MF_STRING, PARAR, w!("Cancelar conversión"))?;
+            AppendMenuW(videos, MF_STRING, PARAR, &HSTRING::from(tr("Cancelar conversión", "Cancel conversion")))?;
         }
         let vacio = if GetMenuItemCount(Some(borrables)) == 0 { MF_GRAYED } else { MF_STRING };
         let puede = if ANADIENDO.load(Relaxed) { MF_GRAYED } else { vacio };
-        AppendMenuW(videos, MF_POPUP | puede, editables.0 as usize, w!("Editar recuadros"))?;
-        AppendMenuW(videos, MF_POPUP | vacio, borrables.0 as usize, w!("Borrar vídeo"))?;
+        AppendMenuW(videos, MF_POPUP | puede, editables.0 as usize, &HSTRING::from(tr("Editar recuadros", "Edit boxes")))?;
+        AppendMenuW(videos, MF_POPUP | vacio, borrables.0 as usize, &HSTRING::from(tr("Borrar vídeo", "Delete video")))?;
         let visto = ESTADO.lock().unwrap().actual.clone(); // la postura de lo que se está viendo
         let (posturas, giro) = (CreatePopupMenu()?, diseno::leer(visto.as_deref().unwrap_or(diseno::PANEL)).giro as usize);
-        for (i, nombre) in diseno::GIROS.iter().enumerate() {
+        for (i, nombre) in diseno::giros().into_iter().enumerate() {
             AppendMenuW(posturas, marca(i == giro), GIRO + i, &HSTRING::from(nombre[..1].to_uppercase() + &nombre[1..]))?;
         }
-        AppendMenuW(m, MF_POPUP, posturas.0 as usize, w!("Postura"))?;
-        AppendMenuW(m, MF_STRING, CERRAR, w!("Salir"))?;
+        AppendMenuW(m, MF_POPUP, posturas.0 as usize, &HSTRING::from(tr("Postura", "Orientation")))?;
+        AppendMenuW(m, MF_STRING, CERRAR, &HSTRING::from(tr("Salir", "Exit")))?;
         let mut p = POINT::default();
         GetCursorPos(&mut p)?;
         let _ = SetForegroundWindow(hwnd); // sin esto el menú no se cierra al pulsar fuera

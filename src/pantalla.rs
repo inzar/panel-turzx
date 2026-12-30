@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Protocolo de la TURZX de 8,8" por USB, tomado de turing-smart-screen-python (GPL-3.0-or-later).
+use crate::idioma::tr;
+use crate::trf;
 use image::{Rgb, RgbImage};
 use serialport::{ClearBuffer, FlowControl, SerialPort, SerialPortType};
 use std::fs::File;
@@ -151,7 +153,7 @@ fn buscar() -> io::Result<String> {
         }
         sleep(Duration::from_secs(1));
     }
-    Err(io::Error::other("No encuentro la pantalla. ¿Está conectada?"))
+    Err(io::Error::other(tr("No encuentro la pantalla. ¿Está conectada?", "Screen not found. Is it connected?")))
 }
 
 impl Pantalla {
@@ -162,7 +164,7 @@ impl Pantalla {
         p.enviar(b"\x01\xef\x69\0\0\0\x01\0\0\0\xc5\xd3".to_vec(), 0)?;
         let id = String::from_utf8_lossy(&p.leer(23)?).trim_matches('\0').to_string();
         if !id.starts_with("chs_") {
-            return Err(io::Error::other(format!("La pantalla no respondió como se esperaba: {id:?}")));
+            return Err(io::Error::other(trf!("La pantalla no respondió como se esperaba: {id:?}", "Unexpected answer from the screen: {id:?}")));
         }
         let rom = id.split('.').nth(2).and_then(|r| r.trim().parse().ok()).unwrap_or(87);
         p.canales = if (89..=100).contains(&rom) { 4 } else { 3 };
@@ -222,7 +224,7 @@ impl Pantalla {
 
     fn espacio(&mut self) -> io::Result<(&'static str, u64)> {
         let r = self.preguntar(b"\x64\xef\x69\0\0\0\x01".to_vec())?;
-        carpeta(&r).ok_or_else(|| io::Error::other(format!("La pantalla no dice su espacio: {r:?}")))
+        carpeta(&r).ok_or_else(|| io::Error::other(trf!("La pantalla no dice su espacio: {r:?}", "The screen does not report its free space: {r:?}")))
     }
 
     /// Rutas de los vídeos guardados en la SD o, si no hay, en la memoria interna.
@@ -235,18 +237,18 @@ impl Pantalla {
     /// Bytes de un archivo; 0 si no existe.
     fn tamano(&mut self, ruta: &str) -> io::Result<u64> {
         let r = self.preguntar(orden_ruta(0x6e, ruta))?;
-        r.trim().parse().map_err(|_| io::Error::other(format!("Respuesta inesperada de la pantalla: {r:?}")))
+        r.trim().parse().map_err(|_| io::Error::other(trf!("Respuesta inesperada de la pantalla: {r:?}", "Unexpected answer from the screen: {r:?}")))
     }
 
     /// La pantalla lo repite sola hasta que se abre otra conexión. Error NotFound si no está.
     pub fn reproducir(&mut self, ruta: &str) -> io::Result<()> {
         // dice que sí aunque el archivo no exista
         if self.tamano(ruta)? == 0 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "El vídeo ya no está en la pantalla"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, tr("El vídeo ya no está en la pantalla", "The video is no longer on the screen")));
         }
         let r = self.preguntar(orden_ruta(0x78, ruta))?;
         if !r.contains("play_video_success") {
-            return Err(io::Error::other(format!("No se reproduce: {r:?}")));
+            return Err(io::Error::other(trf!("No se reproduce: {r:?}", "It does not play: {r:?}")));
         }
         self.encima = Some(Encima::default());
         Ok(())
@@ -256,7 +258,7 @@ impl Pantalla {
     pub fn fotogramas(&mut self) -> io::Result<u64> {
         let r = self.preguntar(b"\xcf\xef\x69\0\0\0\x01".to_vec())?;
         let n = r.split_once("renderCnt:").and_then(|(_, n)| n.trim().parse().ok());
-        n.ok_or_else(|| io::Error::other(format!("La pantalla no responde: {r:?}")))
+        n.ok_or_else(|| io::Error::other(trf!("La pantalla no responde: {r:?}", "The screen does not answer: {r:?}")))
     }
 
     /// Guarda un vídeo ya convertido y devuelve su ruta. Nunca pisa otro distinto con el mismo nombre.
@@ -266,7 +268,7 @@ impl Pantalla {
         let bytes = origen.metadata()?.len();
         let (carpeta, libre) = self.espacio()?;
         let corto = u32::try_from(bytes).ok().filter(|_| bytes / 1024 + 1024 < libre);
-        let corto = corto.ok_or_else(|| io::Error::other(format!("No cabe: ocupa {} MB", bytes / 1_000_000)))?;
+        let corto = corto.ok_or_else(|| io::Error::other(trf!("No cabe: ocupa {} MB", "Not enough space: it needs {} MB", bytes / 1_000_000)))?;
         let mut ruta = format!("{carpeta}{nombre}.mp4");
         for i in 2.. {
             match self.tamano(&ruta)? {
@@ -279,7 +281,7 @@ impl Pantalla {
         orden.extend_from_slice(&corto.to_le_bytes());
         let r = self.preguntar(orden)?;
         if !r.contains("create_success") {
-            return Err(io::Error::other(format!("La pantalla no acepta el vídeo: {r:?}")));
+            return Err(io::Error::other(trf!("La pantalla no acepta el vídeo: {r:?}", "The screen does not accept the video: {r:?}")));
         }
         let mut avisos = Vec::new(); // "transporting" cada cierto tiempo y "file_rev_done" al acabar
         let mut trozo = vec![0; 249 * 128];
@@ -309,7 +311,7 @@ impl Pantalla {
         sleep(Duration::from_millis(500)); // todavía manda algún aviso más
         if self.tamano(&ruta)? != bytes {
             self.borrar(&ruta)?;
-            return Err(io::Error::other("El vídeo no se guardó entero en la pantalla"));
+            return Err(io::Error::other(tr("El vídeo no se guardó entero en la pantalla", "The video was not fully saved on the screen")));
         }
         Ok(ruta)
     }
@@ -317,7 +319,7 @@ impl Pantalla {
     pub fn borrar(&mut self, ruta: &str) -> io::Result<()> {
         self.enviar(orden_ruta(0x66, ruta), 0)?; // no contesta
         if self.tamano(ruta)? != 0 {
-            return Err(io::Error::other("La pantalla no ha borrado el vídeo"));
+            return Err(io::Error::other(tr("La pantalla no ha borrado el vídeo", "The screen did not delete the video")));
         }
         Ok(())
     }

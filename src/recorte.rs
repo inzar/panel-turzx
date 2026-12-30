@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ventana para elegir qué parte del vídeo se ve y dónde van la hora, los datos y la música.
 use crate::datos::Musica;
-use crate::diseno::{self, Caja, Diseno, GIROS, MINIMO, MUSICA, NOMBRES};
+use crate::diseno::{self, Caja, Diseno, MINIMO, MUSICA};
 use crate::{Dato, Letras, bloque};
 use image::{Rgb, RgbImage, imageops};
+use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::opacidad;
+use panel_turzx::trf;
 use panel_turzx::video::{duracion, fotograma};
 use std::cell::RefCell;
 use std::io;
@@ -22,7 +24,7 @@ const OTRO_MOMENTO: i32 = 10;
 /// Mayús pulsada, en los avisos del ratón.
 const MK_SHIFT: usize = 4;
 const POSTURA: i32 = 11;
-/// Casillas de las cajas, en el orden de NOMBRES.
+/// Casillas de las cajas, en el orden de diseno::nombres().
 const VER: i32 = 20;
 /// Alto de lo que va debajo de la foto.
 const PIE: f64 = 118.0;
@@ -34,13 +36,16 @@ const BORDE: f64 = 9.0;
 /// Cuadrícula invisible, y distancia a la que tira el borde de otra caja; en píxeles de la pantalla.
 const CUADRO: f64 = 20.0;
 const IMAN: f64 = 12.0;
-const EJEMPLO: [Dato; 5] = [
-    ("CPU", Some(23.0), "%", 90.0),
-    ("TEMP CPU", Some(61.0), "°C", 85.0),
-    ("GPU", Some(48.0), "%", 101.0),
-    ("TEMP GPU", Some(52.0), "°C", 85.0),
-    ("RAM", Some(63.0), "%", 90.0),
-];
+fn ejemplo() -> [Dato; 5] {
+    let [cpu, temp_cpu, gpu, temp_gpu, ram] = crate::nombres_datos();
+    [
+        (cpu, Some(23.0), "%", 90.0),
+        (temp_cpu, Some(61.0), "°C", 85.0),
+        (gpu, Some(48.0), "%", 101.0),
+        (temp_gpu, Some(52.0), "°C", 85.0),
+        (ram, Some(63.0), "%", 90.0),
+    ]
+}
 
 #[derive(Clone, Copy)]
 enum Agarre {
@@ -201,10 +206,10 @@ impl Vista {
             if self.dibujos[i].as_ref().is_none_or(|d| d.dimensions() != (cw as u32, ch as u32)) {
                 // sin fuentes no habría panel; se deja la caja vacía
                 let cancion = Musica {
-                    titulo: "Título de la canción".into(), artista: "Artista".into(), caratula: None, suena: false, pos: 80.0, total: 200.0, leido: 0,
+                    titulo: tr("Título de la canción", "Song title").into(), artista: tr("Artista", "Artist").into(), caratula: None, suena: false, pos: 80.0, total: 200.0, leido: 0,
                 };
                 let letras = Letras::new(diseno::escala(i, cw, ch) as f32);
-                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &EJEMPLO, Some(&cancion), &l));
+                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &ejemplo(), Some(&cancion), &l));
                 self.dibujos[i] = Some(dibujo.unwrap_or_default());
             }
             let mut punto = |px: u32, py: u32, f: &dyn Fn(usize, u8) -> u8| {
@@ -427,14 +432,14 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         };
         let (m, alto, abajo) = (px(12.0), px(30.0), h + px(PIE - 42.0));
         let ayuda = if recorta {
-            "Arrastra la franja y los recuadros; estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar."
+            tr("Arrastra la franja y los recuadros; estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the strip and the boxes; stretch their edges. They snap into line (Shift: free). Wheel: resize.")
         } else {
-            "Arrastra los recuadros y estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar."
+            tr("Arrastra los recuadros y estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the boxes and stretch their edges. They snap into line (Shift: free). Wheel: resize.")
         };
         hijo(w!("STATIC"), &ayuda.into(), 0, -1, m, h + px(12.0), ancho - 2 * m, px(22.0))?;
         if con_datos {
-            hijo(w!("STATIC"), &"Mostrar:".into(), 0, -1, m, h + px(43.0), px(60.0), px(22.0))?;
-            for (i, nombre) in NOMBRES.into_iter().enumerate() {
+            hijo(w!("STATIC"), &tr("Mostrar:", "Show:").into(), 0, -1, m, h + px(43.0), px(60.0), px(22.0))?;
+            for (i, nombre) in diseno::nombres().into_iter().enumerate() {
                 let x = m + px(66.0) + i as i32 * px(90.0);
                 let c = hijo(w!("BUTTON"), &nombre.into(), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, VER + i as i32, x, h + px(42.0), px(84.0), px(22.0))?;
                 SendMessageW(c, BM_SETCHECK, Some(WPARAM(visibles[i] as usize)), None);
@@ -442,18 +447,18 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         }
         let (boton, principal) = (WS_TABSTOP.0, WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32);
         if recorta {
-            hijo(w!("BUTTON"), &"Ver otro momento".into(), boton, OTRO_MOMENTO, m, abajo, px(140.0), alto)?;
-            hijo(w!("STATIC"), &"Postura:".into(), 0, -1, m + px(156.0), abajo + px(5.0), px(58.0), px(22.0))?;
+            hijo(w!("BUTTON"), &tr("Ver otro momento", "Another frame").into(), boton, OTRO_MOMENTO, m, abajo, px(140.0), alto)?;
+            hijo(w!("STATIC"), &tr("Postura:", "Orientation:").into(), 0, -1, m + px(156.0), abajo + px(5.0), px(74.0), px(22.0))?;
             // el alto incluye la lista desplegada
-            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), boton | CBS_DROPDOWNLIST as u32, POSTURA, m + px(216.0), abajo + px(2.0), px(170.0), px(200.0))?;
-            for nombre in GIROS {
+            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), boton | CBS_DROPDOWNLIST as u32, POSTURA, m + px(232.0), abajo + px(2.0), px(170.0), px(200.0))?;
+            for nombre in diseno::giros() {
                 SendMessageW(lista, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(nombre).as_ptr() as isize)));
             }
             SendMessageW(lista, CB_SETCURSEL, Some(WPARAM(giro as usize)), None);
         }
-        let aceptar = if recorta { "Convertir" } else { "Guardar" };
+        let aceptar = if recorta { tr("Convertir", "Convert") } else { tr("Guardar", "Save") };
         let aceptar = hijo(w!("BUTTON"), &aceptar.into(), principal, IDOK.0, ancho - px(232.0), abajo, px(110.0), alto)?;
-        hijo(w!("BUTTON"), &"Cancelar".into(), boton, IDCANCEL.0, ancho - px(112.0), abajo, px(100.0), alto)?;
+        hijo(w!("BUTTON"), &tr("Cancelar", "Cancel").into(), boton, IDCANCEL.0, ancho - px(112.0), abajo, px(100.0), alto)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(aceptar));
@@ -493,7 +498,7 @@ pub fn elegir(origen: &Path, con_datos: bool, diseno: Diseno) -> io::Result<Opti
     let segundos = duracion(origen).unwrap_or(0.0);
     let foto = fotograma(origen, segundos * MOMENTOS[0], hueco())?;
     let vista = Vista { origen: Some(origen.into()), segundos, ..nueva(foto, diseno, con_datos) };
-    Ok(abrir("Elige qué parte se ve en la pantalla", vista)?.map(|v| {
+    Ok(abrir(tr("Elige qué parte se ve en la pantalla", "Choose what is shown on the screen"), vista)?.map(|v| {
         let (x, y, w, h) = v.franja();
         Eleccion { corte: v.corte, vista: imageops::crop_imm(&v.foto, x, y, w, h).to_image(), diseno: v.diseno }
     }))
@@ -508,7 +513,7 @@ pub fn colocar(nombre: &str, vista: Option<RgbImage>, diseno: Diseno) -> io::Res
         Some(v) => imageops::resize(&v, w, h, imageops::FilterType::Triangle),
         None => RgbImage::from_pixel(w, h, Rgb([90, 100, 120])),
     };
-    Ok(abrir(&format!("Recuadros de «{nombre}»"), nueva(foto, diseno, true))?.map(|v| v.diseno))
+    Ok(abrir(&trf!("Recuadros de «{nombre}»", "Boxes of “{nombre}”"), nueva(foto, diseno, true))?.map(|v| v.diseno))
 }
 
 #[cfg(test)]

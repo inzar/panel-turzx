@@ -55,6 +55,9 @@ En el editor, los recuadros se alinean solos; con Mayús se mueven libres.
 
 Los ajustes se guardan en `%LOCALAPPDATA%\panel-turzx`.
 
+El programa sale en español si Windows está en español, y en inglés en los demás casos. Para forzar uno, pon la
+variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
+
 ## Límites conocidos
 
 - Mientras sube un vídeo, la pantalla se queda quieta, y la subida no se puede cancelar.

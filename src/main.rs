@@ -20,7 +20,9 @@ use datos::{Cpu, Musica, Radeon, que_suena, ram, temp_cpu};
 use diseno::{Diseno, MUSICA, Reproductor};
 use icono::Pedido;
 use image::{Rgb, RgbImage, imageops};
+use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios};
+use panel_turzx::trf;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::Relaxed;
@@ -41,11 +43,6 @@ const TEXTO: Color = Rgb([240, 242, 246]);
 const SUAVE: Color = Rgb([146, 154, 170]);
 const ACENTO: Color = Rgb([64, 196, 170]);
 const ALERTA: Color = Rgb([240, 96, 72]);
-const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
-const MESES: [&str; 12] = [
-    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-    "noviembre", "diciembre",
-];
 const ZONAS: [(u32, u32); 3] = [(0, 540), (540, 1400), (1400, ANCHO)]; // se comparan y envían por separado
 const _: () = assert!((1400 - 540) * (ALTO * 4 + 5) <= MAX_PARCIAL);
 
@@ -233,7 +230,26 @@ fn barra(img: &mut RgbImage, x0: i32, x1: i32, y: i32, alto: i32, parte: f64, co
 /// Nombre, valor, unidad y límite a partir del cual la barra avisa.
 type Dato = (&'static str, Option<f64>, &'static str, f64);
 
-/// La hora, los datos del PC o la música, en el orden de diseno::NOMBRES y con las letras ya a esa escala.
+/// "miércoles, 30 de diciembre" o "Wednesday, December 30".
+fn fecha(ahora: &SYSTEMTIME) -> String {
+    let dias = tr(
+        ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"],
+        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+    );
+    let meses = tr(
+        ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    );
+    let (dia, mes, n) = (dias[ahora.wDayOfWeek as usize], meses[ahora.wMonth as usize - 1], ahora.wDay);
+    trf!("{dia}, {n} de {mes}", "{dia}, {mes} {n}")
+}
+
+/// Los nombres de los datos del PC, en su orden.
+fn nombres_datos() -> [&'static str; 5] {
+    tr(["CPU", "TEMP CPU", "GPU", "TEMP GPU", "RAM"], ["CPU", "CPU TEMP", "GPU", "GPU TEMP", "RAM"])
+}
+
+/// La hora, los datos del PC o la música, en el orden de diseno::nombres() y con las letras ya a esa escala.
 fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>, l: &Letras) -> RgbImage {
     let mut img = RgbImage::from_pixel(w as u32, h as u32, FONDO);
     let i = &mut img;
@@ -245,9 +261,7 @@ fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], m
         let (a, b) = if diseno::hora(w, h).0 { ((cx - e(265.0), cy), (cx + e(245.0), cy)) } else { ((cx, cy - e(40.0)), (cx, cy + e(110.0))) };
         let hora = format!("{:02}:{:02}", ahora.wHour, ahora.wMinute);
         escribir(i, (a.0, 0.5), (a.1, Y::Medio), &hora, TEXTO, &l.hora);
-        let (dia, mes) = (DIAS[ahora.wDayOfWeek as usize], MESES[ahora.wMonth as usize - 1]);
-        let fecha = format!("{dia}, {} de {mes}", ahora.wDay);
-        escribir(i, (b.0, 0.5), (b.1, Y::Medio), &fecha, SUAVE, &l.fecha);
+        escribir(i, (b.0, 0.5), (b.1, Y::Medio), &fecha(ahora), SUAVE, &l.fecha);
         return img;
     }
     if cual == MUSICA {
@@ -351,7 +365,7 @@ fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &C
     if let Some(m) = musica {
         reproductor(i, m, l, &Reproductor { escala: 1.0, caratula, texto, ancho: 420.0, lineas: 3, barra: 280.0 });
     } else {
-        escribir(i, (centro.0, 0.5), (centro.1, Y::Medio), "No suena nada", SUAVE, &l.artista);
+        escribir(i, (centro.0, 0.5), (centro.1, Y::Medio), tr("No suena nada", "Nothing playing"), SUAVE, &l.artista);
     }
     capa.girar(img)
 }
@@ -421,7 +435,7 @@ impl Puesto {
         }
         let ahora = p.fotogramas()?;
         if ahora == self.cuadros {
-            return Err(std::io::Error::other("El vídeo se ha parado"));
+            return Err(std::io::Error::other(tr("El vídeo se ha parado", "The video has stopped")));
         }
         self.cuadros = ahora;
         Ok(())
@@ -447,7 +461,7 @@ fn borrar(pantalla: &mut Option<Pantalla>, ruta: &str) -> std::io::Result<()> {
 /// Sube un vídeo ya convertido y devuelve su ruta en la pantalla.
 fn subir(pantalla: &mut Option<Pantalla>, archivo: &std::path::Path, nombre: &str) -> std::io::Result<String> {
     let p = conectada(pantalla)?;
-    let ruta = p.subir(archivo, nombre, |parte| icono::progreso("Subiendo vídeo", parte))?;
+    let ruta = p.subir(archivo, nombre, |parte| icono::progreso(tr("Subiendo vídeo", "Uploading video"), parte))?;
     icono::ESTADO.lock().unwrap().videos = p.videos()?;
     Ok(ruta)
 }
@@ -527,7 +541,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                     match subir(&mut pantalla, &archivo, &nombre) {
                         Ok(ruta) => {
                             let guardado = diseno::guardar(&ruta, Some(&eleccion.diseno));
-                            icono::avisar(&guardado.map_or_else(|e| format!("No se pudo guardar dónde va la información: {e}"), |_| "Vídeo listo.".into()));
+                            icono::avisar(&guardado.map_or_else(|e| trf!("No se pudo guardar dónde va la información: {e}", "Could not save where the info goes: {e}"), |_| tr("Vídeo listo.", "Video ready.").into()));
                             let vista = diseno::vista(&ruta);
                             let _ = std::fs::create_dir_all(vista.with_file_name(""));
                             let _ = eleccion.vista.save(vista); // sin ella se coloca sobre un fondo liso
@@ -547,12 +561,13 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
             let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA]);
             musica = if se_ve { que_suena(&gestor).ok() } else { None };
             let (uso, temp) = gpu.as_ref().map_or((None, None), Radeon::leer);
+            let [n_cpu, n_temp_cpu, n_gpu, n_temp_gpu, n_ram] = nombres_datos();
             datos = vec![
-                ("CPU", cpu.leer(), "%", 90.0),
-                ("TEMP CPU", temp_cpu(), "°C", 85.0),
-                ("GPU", uso, "%", 101.0),
-                ("TEMP GPU", temp, "°C", 85.0),
-                ("RAM", ram(), "%", 90.0),
+                (n_cpu, cpu.leer(), "%", 90.0),
+                (n_temp_cpu, temp_cpu(), "°C", 85.0),
+                (n_gpu, uso, "%", 101.0),
+                (n_temp_gpu, temp, "°C", 85.0),
+                (n_ram, ram(), "%", 90.0),
             ];
         }
         if let Some(v) = &mut video {
@@ -592,7 +607,7 @@ mod tests {
     fn capa_girada() {
         let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
         let l = Letras::new(1.0).unwrap();
-        assert!(ancho("miércoles, 30 de septiembre", &l.fecha) < 530.0); // la fecha más larga cabe
+        assert!(ancho(&fecha(&ahora), &l.fecha) < 530.0); // la fecha más larga cabe
         for giro in 0..4 {
             let capa = Capa::new(Diseno::nuevo(giro)).unwrap();
             let titulo = "palabra ".repeat(40);

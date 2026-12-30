@@ -6,7 +6,7 @@
 (1920x480). It shows the time, what is playing and the state of your PC, and plays background videos with that
 information on top.
 
-The program's menus and the code comments are in Spanish for now.
+The program is in Spanish if Windows is in Spanish, and in English otherwise. The code comments are in Spanish.
 
 ![Horizontal panel](capturas/panel.png)
 
@@ -50,14 +50,15 @@ the screen. To start it when you log in, put a shortcut in the folder opened by 
 Click the icon next to the clock:
 
 - **Panel:** back to the panel.
-- **Vídeo** (video): choose, add, edit the boxes (*Editar recuadros*) or delete (*Borrar vídeo*).
-- **Postura** (orientation): horizontal, vertical, and both upside down (*al revés*). Each orientation of a video is a
+- **Video:** choose, add, edit the boxes or delete.
+- **Orientation:** horizontal, vertical, and both flipped upside down. Each orientation of a video is a
   separate file on the screen.
-- **Salir:** quit.
+- **Exit:** quit.
 
 In the editor, boxes snap into line by themselves; hold Shift to move them freely.
 
-Settings are stored in `%LOCALAPPDATA%\panel-turzx`.
+Settings are stored in `%LOCALAPPDATA%\panel-turzx`. To force a language, set the environment variable
+`PANEL_TURZX_IDIOMA` to `en` or `es`.
 
 ## Known limitations
 

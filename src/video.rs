@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Convierte vídeos del PC al formato que reproduce la pantalla.
+use crate::trf;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
@@ -25,7 +26,7 @@ fn lanzar(programa: &str, args: &[&OsStr]) -> io::Result<Child> {
     };
     abrir(programa.into())
         .or_else(|e| abrir(carpeta_de_winget().ok_or(e)?.join(programa).with_extension("exe")))
-        .map_err(|e| io::Error::other(format!("No encuentro {programa}: {e}")))
+        .map_err(|e| io::Error::other(trf!("No encuentro {programa}: {e}", "{programa} not found: {e}")))
 }
 
 /// Segundos que dura, o None si el archivo no lo dice.
@@ -59,7 +60,7 @@ pub fn fotograma(origen: &Path, segundo: f64, hueco: (u32, u32)) -> io::Result<i
     let error = String::from_utf8_lossy(&r.stderr);
     image::load_from_memory(&r.stdout)
         .map(|i| i.into_rgb8())
-        .map_err(|_| io::Error::other(format!("No se pudo leer el vídeo: {}", error.lines().last().unwrap_or("sin imagen"))))
+        .map_err(|_| io::Error::other(trf!("No se pudo leer el vídeo: {}", "Could not read the video: {}", error.lines().last().unwrap_or("?"))))
 }
 
 /// Recorta el vídeo para llenar la pantalla, lo gira a la orientación interna y le quita el sonido.
@@ -105,7 +106,7 @@ pub fn convertir(origen: &Path, destino: &Path, corte: f64, giro: u8, cancelar: 
         return Ok(());
     }
     let errores = errores.join().unwrap_or_default();
-    Err(io::Error::other(format!("No se pudo convertir: {}", errores.lines().last().unwrap_or("error desconocido"))))
+    Err(io::Error::other(trf!("No se pudo convertir: {}", "Could not convert: {}", errores.lines().last().unwrap_or("?"))))
 }
 
 #[cfg(test)]

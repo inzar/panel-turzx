@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dónde van la hora, los datos y la música sobre cada vídeo, cuáles se ven, y cómo está puesta la pantalla. Se guarda en el PC.
+use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, Encima, Zona};
 use serde_json::{Map, Value, json};
 use std::io;
@@ -8,11 +9,21 @@ use std::sync::Mutex;
 
 /// Antes las cajas se guardaban como una escala sobre este ancho y alto.
 const TAMANOS: [(f64, f64); 3] = [(530.0, 340.0), (460.0, 420.0), (830.0, 380.0)];
-pub const NOMBRES: [&str; 3] = ["Hora", "Datos", "Música"];
+/// De las cajas.
+pub fn nombres() -> [&'static str; 3] {
+    tr(["Hora", "Datos", "Música"], ["Clock", "PC stats", "Music"])
+}
+
 pub const MUSICA: usize = 2;
 /// Con este nombre se guarda la postura del panel; los vídeos acaban en .mp4.
 pub const PANEL: &str = "panel";
-pub const GIROS: [&str; 4] = ["horizontal", "vertical", "horizontal al revés", "vertical al revés"];
+pub fn giros() -> [&'static str; 4] {
+    tr(
+        ["horizontal", "vertical", "horizontal al revés", "vertical al revés"],
+        ["horizontal", "vertical", "horizontal, flipped", "vertical, flipped"],
+    )
+}
+
 pub const MINIMO: (f64, f64) = (160.0, 90.0);
 static ARCHIVO: Mutex<()> = Mutex::new(());
 
@@ -78,7 +89,7 @@ pub fn escala(i: usize, w: f64, h: f64) -> f64 {
 pub struct Diseno {
     /// Cuartos de vuelta a la derecha hasta la posición horizontal normal.
     pub giro: u8,
-    /// En el orden de NOMBRES.
+    /// En el orden de nombres().
     pub cajas: [Caja; 3],
     pub visibles: [bool; 3],
     /// Archivo del PC del que salió el vídeo; vacío si no se sabe.
