@@ -33,7 +33,7 @@ identifica como `chs_88inch.dev1_rom1.90`.
 |---|---|---|
 | Windows 11 | En Windows 10 no se ha probado | Sí |
 | Pantalla TURZX de 8,8" por USB | **Solo probado con `chs_88inch.dev1_rom1.90`**; otros modelos pueden no funcionar | Sí |
-| [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio | Compilar el programa; después ya no hacen falta | Para compilar |
+| [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio | Compilar el programa tú mismo | No, si lo descargas |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Añadir vídeos | Solo para vídeos |
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | Temperatura de la CPU (Ryzen). Abierto como administrador y con su servidor web en el puerto 8085 | No |
 | Gráfica AMD con su controlador | Uso y temperatura de la GPU | No |
@@ -43,14 +43,22 @@ Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
 
 ## Instalar
 
+1. Descarga `panel-turzx-windows-x64.zip` de la [última versión](https://github.com/inzar/panel-turzx/releases/latest) y descomprímelo.
+2. Cierra el programa original: solo uno puede usar la pantalla.
+3. Abre `panel-turzx.exe`. Aparece un icono junto al reloj.
+
+Windows puede avisar de que no conoce el programa, porque no va firmado: *Más información → Ejecutar de todas formas*.
+Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
+
+### Compilarlo tú
+
 ```
 git clone https://github.com/inzar/panel-turzx
 cd panel-turzx
 cargo build --release
 ```
 
-Queda en `target\release\panel-turzx.exe`. Cierra antes el programa original: solo uno puede usar la pantalla.
-Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
+Queda en `target\release\panel-turzx.exe`.
 
 ## Usar
 

@@ -35,7 +35,7 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 |---|---|---|
 | Windows 11 | Not tested on Windows 10 | Yes |
 | 8.8" TURZX USB screen | **Only tested with `chs_88inch.dev1_rom1.90`**; other models may not work | Yes |
-| [Rust](https://rustup.rs) and the Visual Studio C++ build tools | Building the program; not needed afterwards | To build |
+| [Rust](https://rustup.rs) and the Visual Studio C++ build tools | Building the program yourself | Not if you download it |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Adding videos | Only for videos |
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature (Ryzen). Run it as administrator with its web server on port 8085 | No |
 | AMD graphics card with its driver | GPU usage and temperature | No |
@@ -45,14 +45,22 @@ If something optional is missing, everything else still works and that value is 
 
 ## Install
 
+1. Download `panel-turzx-windows-x64.zip` from the [latest release](https://github.com/inzar/panel-turzx/releases/latest) and unzip it.
+2. Close the original software: only one program can use the screen.
+3. Open `panel-turzx.exe`. An icon appears next to the clock.
+
+Windows may warn that it does not recognise the program, because it is not signed: *More info → Run anyway*.
+To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
+
+### Build it yourself
+
 ```
 git clone https://github.com/inzar/panel-turzx
 cd panel-turzx
 cargo build --release
 ```
 
-The program is created at `target\release\panel-turzx.exe`. Close the original software first: only one program can use
-the screen. To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
+The program is created at `target\release\panel-turzx.exe`.
 
 ## Use
 
