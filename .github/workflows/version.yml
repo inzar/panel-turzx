@@ -1,0 +1,21 @@
+# Al subir una etiqueta como v0.1.0, compila el programa y lo deja en un borrador de versión, sin publicarlo.
+name: version
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo test --locked
+      - run: .github/empaquetar.ps1
+      - run: gh release create $env:GITHUB_REF_NAME panel-turzx-windows-x64.zip --draft --verify-tag --title "Panel TURZX $env:GITHUB_REF_NAME" --notes-file .github/version.md

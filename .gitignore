@@ -1,3 +1,4 @@
 /target
 # Ajustes de compilación de cada uno
 /.cargo/
+*.zip
