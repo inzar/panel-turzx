@@ -68,8 +68,9 @@ Click the icon next to the clock:
 
 - **Panel:** back to the panel.
 - **Video:** choose, add, edit the boxes or delete.
-- **Orientation:** horizontal, vertical, and both flipped upside down. Each orientation of a video is a
-  separate file on the screen.
+- **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped
+  instantly, using the same file; switching it between horizontal and vertical needs another one, because a different
+  part of the picture is shown.
 - **Exit:** quit.
 
 In the editor, boxes snap into line by themselves; hold Shift to move them freely.

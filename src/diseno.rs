@@ -89,6 +89,8 @@ pub fn escala(i: usize, w: f64, h: f64) -> f64 {
 pub struct Diseno {
     /// Cuartos de vuelta a la derecha hasta la posición horizontal normal.
     pub giro: u8,
+    /// El giro con el que se convirtió el archivo. Si no es el mismo, la pantalla le da media vuelta al reproducirlo.
+    pub archivo: u8,
     /// En el orden de nombres().
     pub cajas: [Caja; 3],
     pub visibles: [bool; 3],
@@ -104,7 +106,7 @@ impl Diseno {
         } else {
             [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0)]
         };
-        Diseno { giro: giro % 4, cajas, visibles: [true; 3], origen: String::new() }
+        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new() }
     }
 
     /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.
@@ -166,11 +168,12 @@ impl Diseno {
     }
 
     fn a_json(&self) -> Value {
-        json!({ "giro": self.giro, "cajas": self.cajas.map(|c| [c.x, c.y, c.w, c.h]), "visibles": self.visibles, "origen": self.origen })
+        json!({ "giro": self.giro, "archivo": self.archivo, "cajas": self.cajas.map(|c| [c.x, c.y, c.w, c.h]), "visibles": self.visibles, "origen": self.origen })
     }
 
     fn de_json(v: &Value) -> Option<Self> {
         let mut d = Diseno::nuevo(v["giro"].as_u64()? as u8);
+        d.archivo = v["archivo"].as_u64().map_or(d.giro, |a| a as u8);
         d.origen = v["origen"].as_str().unwrap_or_default().into();
         for i in 0..3 {
             d.visibles[i] = v["visibles"][i].as_bool().unwrap_or(true);
@@ -218,12 +221,16 @@ fn mismo((a, da): (&str, &Diseno), (b, db): (&str, &Diseno)) -> bool {
     base(a) == base(b)
 }
 
-/// El vídeo guardado más nuevo que es el mismo que `ruta` pero en esa postura.
+/// El vídeo que sirve para ver `ruta` en esa postura: él mismo o, entre horizontal y vertical, el más nuevo que salga de
+/// lo mismo. Del derecho y del revés vale el mismo archivo.
 pub fn version(videos: &[String], ruta: &str, giro: u8) -> Option<String> {
     let este = leer(ruta);
+    if este.giro % 2 == giro % 2 {
+        return Some(ruta.into());
+    }
     videos.iter().rev().find(|v| {
         let d = leer(v);
-        d.giro == giro && mismo((v, &d), (ruta, &este))
+        d.giro % 2 == giro % 2 && mismo((v, &d), (ruta, &este))
     }).cloned()
 }
 
@@ -276,7 +283,10 @@ mod tests {
         assert_eq!((d.encima(true).zonas.len(), d.encima(false).zonas.len()), (2, 1));
         let de_pie = d.clone().con_giro(3);
         assert_eq!((de_pie.cajas, de_pie.visibles), (Diseno::nuevo(3).cajas, d.visibles));
-        assert_eq!(d.clone().con_giro(2).cajas, d.cajas);
+        let vuelto = d.clone().con_giro(2);
+        assert_eq!((vuelto.cajas, vuelto.giro, vuelto.archivo), (d.cajas, 2, 0)); // el archivo sigue siendo el mismo
+        assert_eq!(Diseno::de_json(&vuelto.a_json()).unwrap(), vuelto);
+        assert_eq!(Diseno::de_json(&json!({ "giro": 3, "cajas": [[0, 0, 200, 200], [0, 0, 200, 200]] })).unwrap().archivo, 3); // de antes
         let de = |origen: &str| Diseno { origen: origen.into(), ..Diseno::nuevo(0) };
         assert!(mismo(("/v/uno.mp4", &de("")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));
         assert!(!mismo(("/v/uno.mp4", &de("C:/otro/uno.mkv")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));

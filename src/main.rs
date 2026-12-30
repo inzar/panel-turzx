@@ -414,7 +414,7 @@ impl Puesto {
     fn vigilar(&mut self, pantalla: &mut Option<Pantalla>, datos: Option<&[Dato]>, musica: Option<&Musica>) -> std::io::Result<()> {
         if pantalla.is_none() {
             let mut p = Pantalla::new()?;
-            p.reproducir(&self.ruta)?;
+            p.reproducir(&self.ruta, self.capa.diseno.giro != self.capa.diseno.archivo)?;
             *pantalla = Some(p);
             self.encima = None;
             self.cuadros = u64::MAX; // la primera lectura puede ser 0

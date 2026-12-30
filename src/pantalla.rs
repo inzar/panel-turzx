@@ -171,7 +171,7 @@ impl Pantalla {
         p.enviar(b"\x79\xef\x69\0\0\0\x01".to_vec(), 0)?; // parar vídeo
         p.enviar(b"\x96\xef\x69\0\0\0\x01".to_vec(), 0)?; // parar el resto
         p.leer(1024)?;
-        p.enviar(b"\x7d\xef\x69\0\0\0\x05\0\0\0\x2d\0\0\0\0".to_vec(), 0)?;
+        p.voltear(false)?;
         Ok(p)
     }
 
@@ -240,16 +240,23 @@ impl Pantalla {
         r.trim().parse().map_err(|_| io::Error::other(trf!("Respuesta inesperada de la pantalla: {r:?}", "Unexpected answer from the screen: {r:?}")))
     }
 
+    /// Media vuelta a los vídeos; a las imágenes no les afecta.
+    fn voltear(&mut self, si: bool) -> io::Result<()> {
+        self.enviar([b"\x7d\xef\x69\0\0\0\x05\0\0\0\x2d\0\0".as_slice(), &[si as u8, 0]].concat(), 0)
+    }
+
     /// La pantalla lo repite sola hasta que se abre otra conexión. Error NotFound si no está.
-    pub fn reproducir(&mut self, ruta: &str) -> io::Result<()> {
+    pub fn reproducir(&mut self, ruta: &str, del_reves: bool) -> io::Result<()> {
         // dice que sí aunque el archivo no exista
         if self.tamano(ruta)? == 0 {
             return Err(io::Error::new(io::ErrorKind::NotFound, tr("El vídeo ya no está en la pantalla", "The video is no longer on the screen")));
         }
+        self.voltear(del_reves)?;
         let r = self.preguntar(orden_ruta(0x78, ruta))?;
         if !r.contains("play_video_success") {
             return Err(io::Error::other(trf!("No se reproduce: {r:?}", "It does not play: {r:?}")));
         }
+        self.voltear(del_reves)?; // comprobado así, antes y después de empezar
         self.encima = Some(Encima::default());
         Ok(())
     }
@@ -420,7 +427,7 @@ mod tests {
     fn encima_de_un_video() {
         let mut p = Pantalla::new().unwrap();
         let ruta = p.videos().unwrap().remove(0);
-        p.reproducir(&ruta).unwrap();
+        p.reproducir(&ruta, true).unwrap();
         sleep(Duration::from_secs(1));
         let (cuadros, t0) = (p.fotogramas().unwrap(), Instant::now());
         sleep(Duration::from_secs(4));
@@ -473,7 +480,7 @@ mod tests {
         let otra = p.subir(&listo, "prueba-automatica", |_| ()).unwrap();
         assert_ne!(otra, ruta); // distinto con el mismo nombre: no lo pisa
         assert_eq!(p.videos().unwrap().len(), antes.len() + 2);
-        p.reproducir(&ruta).unwrap();
+        p.reproducir(&ruta, false).unwrap();
         sleep(Duration::from_secs(2));
         let a = p.fotogramas().unwrap();
         sleep(Duration::from_secs(2));
@@ -485,7 +492,7 @@ mod tests {
         p.borrar(&ruta).unwrap();
         p.borrar(&otra).unwrap();
         assert_eq!(p.videos().unwrap(), antes);
-        assert_eq!(p.reproducir(&ruta).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(p.reproducir(&ruta, false).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// Con la pantalla conectada y el panel parado: cargo test --release -- --ignored --nocapture

@@ -168,7 +168,10 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
         let listo = std::env::temp_dir().join("panel-turzx.mp4");
         *PROGRESO.lock().unwrap() = tr("Eligiendo qué parte se ve…", "Choosing what is shown…").into();
         let eleccion = match recorte::elegir(&origen, DATOS.load(Relaxed), diseno) {
-            Ok(Some(eleccion)) => eleccion,
+            Ok(Some(mut e)) => {
+                e.diseno.archivo = e.diseno.giro;
+                e
+            }
             Ok(None) => return acabar(&listo),
             Err(e) => {
                 avisar(&e.to_string());
@@ -211,7 +214,8 @@ fn editar(i: usize) {
     std::thread::spawn(move || {
         let vista = image::open(diseno::vista(&ruta)).ok().map(|i| i.into_rgb8());
         let r = recorte::colocar(&etiqueta(&ruta), vista, diseno::leer(&ruta)).and_then(|d| match d {
-            Some(d) => diseno::guardar(&ruta, Some(&d)).map(|_| pedir(Pedido::Colocado(ruta))),
+            // la postura puede haber cambiado con la ventana abierta
+            Some(d) => diseno::guardar(&ruta, Some(&d.con_giro(diseno::leer(&ruta).giro))).map(|_| pedir(Pedido::Colocado(ruta))),
             None => Ok(()),
         });
         if let Err(e) = r {
@@ -232,7 +236,8 @@ fn borrar(hwnd: HWND, i: usize) {
     }
 }
 
-/// Cambia la postura del panel y, si se está viendo un vídeo, pasa a su versión en esa postura o la prepara.
+/// Cambia la postura del panel y del vídeo que se esté viendo. De horizontal a vertical hace falta otro archivo, porque se
+/// ve otra parte: se usa el que ya haya o se prepara.
 fn girar(hwnd: HWND, giro: u8) {
     match diseno::guardar(diseno::PANEL, Some(&Diseno::nuevo(giro))) {
         Ok(()) => pedir(Pedido::Girar),
@@ -248,7 +253,10 @@ fn girar(hwnd: HWND, giro: u8) {
         return;
     }
     if let Some(v) = diseno::version(&videos, &ruta, giro) {
-        return pedir(Pedido::Video(v));
+        return match diseno::guardar(&v, Some(&diseno::leer(&v).con_giro(giro))) {
+            Ok(()) => pedir(Pedido::Video(v)),
+            Err(e) => avisar(&e.to_string()),
+        };
     }
     if ANADIENDO.swap(true, Relaxed) {
         return avisar(tr("Ya se está preparando un vídeo. Cambia la postura de este cuando acabe.", "A video is already being prepared. Change this one's orientation when it finishes."));
