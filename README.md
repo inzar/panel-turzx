@@ -1,11 +1,10 @@
 # Panel para la TURZX de 8,8"
 
+**Español** | [English](README.en.md)
+
 **Software libre** para Windows que sustituye al programa original de la pantalla USB TURZX / Turing Smart Screen
 de 8,8" (1920x480). Muestra la hora, lo que suena y el estado del PC, y reproduce vídeos de fondo con esa
 información encima.
-
-*Free Windows replacement for the original software of the TURZX / Turing 8.8" USB screen: clock, now playing,
-PC stats and video backgrounds. The interface and the code comments are in Spanish.*
 
 ![Panel horizontal](capturas/panel.png)
 

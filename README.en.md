@@ -1,0 +1,88 @@
+# Panel for the 8.8" TURZX screen
+
+[Español](README.md) | **English**
+
+**Free software** for Windows that replaces the original program of the 8.8" TURZX / Turing Smart Screen USB display
+(1920x480). It shows the time, what is playing and the state of your PC, and plays background videos with that
+information on top.
+
+The program's menus and the code comments are in Spanish for now.
+
+![Horizontal panel](capturas/panel.png)
+
+## What it does
+
+- **Panel:** time and date, current song with cover art, CPU and GPU usage and temperature, and RAM. Horizontal or vertical.
+- **Background videos:** converts them, uploads them to the screen (or its SD card) and plays them in a loop.
+- **Editor:** choose which strip of the video is shown, and move, stretch or hide the clock, the PC stats and the music.
+- **Tray icon:** everything is controlled from there. There is no main window.
+- Shows titles in Japanese, Korean and Chinese using the fonts that come with Windows.
+
+![Video editor](capturas/editor.png)
+
+## Requirements
+
+| | What for | Required? |
+|---|---|---|
+| Windows 11 | Not tested on Windows 10 | Yes |
+| 8.8" TURZX USB screen | **Only tested with `chs_88inch.dev1_rom1.90`**; other models may not work | Yes |
+| [Rust](https://rustup.rs) and the Visual Studio C++ build tools | Building the program; not needed afterwards | To build |
+| [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Adding videos | Only for videos |
+| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature (Ryzen). Run it as administrator with its web server on port 8085 | No |
+| AMD graphics card with its driver | GPU usage and temperature | No |
+| microSD card in the screen | Storing more videos: without it there is room for about 68 MB | No |
+
+If something optional is missing, everything else still works and that value is shown as "—".
+
+## Install
+
+```
+git clone https://github.com/inzar/panel-turzx
+cd panel-turzx
+cargo build --release
+```
+
+The program is created at `target\release\panel-turzx.exe`. Close the original software first: only one program can use
+the screen. To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
+
+## Use
+
+Click the icon next to the clock:
+
+- **Panel:** back to the panel.
+- **Vídeo** (video): choose, add, edit the boxes (*Editar recuadros*) or delete (*Borrar vídeo*).
+- **Postura** (orientation): horizontal, vertical, and both upside down (*al revés*). Each orientation of a video is a
+  separate file on the screen.
+- **Salir:** quit.
+
+In the editor, boxes snap into line by themselves; hold Shift to move them freely.
+
+Settings are stored in `%LOCALAPPDATA%\panel-turzx`.
+
+## Known limitations
+
+- The screen freezes while a video is uploading, and the upload cannot be cancelled.
+- After a restart it shows the panel, not the last video.
+- Videos play without sound.
+- `espejo.exe`, which mirrors a window on the screen, is experimental.
+
+## Tests
+
+`cargo test`. The ones that use the screen or ffmpeg are run separately, with the panel closed:
+`cargo test --release --lib -- --ignored --test-threads=1`
+
+## Credits
+
+The screen protocol is taken from
+[turing-smart-screen-python](https://github.com/mathoudebine/turing-smart-screen-python) (GPL-3.0-or-later).
+The other projects consulted are listed in the [Spanish README](README.md#créditos).
+
+Unofficial project, not affiliated with the manufacturer. Made with help from Claude Code.
+
+## License: free software
+
+You can use this program for any purpose, study it, modify it and share it, with or without changes.
+If you distribute a version, it must remain free: under the same license and with its source code.
+
+Released under the [GNU General Public License, version 3 or later](LICENSE) (GPL-3.0-or-later),
+with no warranty of any kind.
