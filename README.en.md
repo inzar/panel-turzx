@@ -55,6 +55,9 @@ If something optional is missing, everything else still works and that value is 
 Windows may warn that it does not recognise the program, because it is not signed: *More info → Run anyway*.
 To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
 
+**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and will report it
+to Kaspersky. The code is public and the file is built on GitHub. If you are not convinced, do not install it, or build it yourself.
+
 ### Build it yourself
 
 ```

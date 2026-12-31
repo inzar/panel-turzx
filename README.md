@@ -53,6 +53,9 @@ Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
 Windows puede avisar de que no conoce el programa, porque no va firmado: *Más información → Ejecutar de todas formas*.
 Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
 
+**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y lo vamos a
+comunicar a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
+
 ### Compilarlo tú
 
 ```

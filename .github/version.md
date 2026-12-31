@@ -2,6 +2,9 @@
 
 Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL-3.0-or-later), sin garantía.
 
+**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y lo vamos a
+comunicar a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
+
 **Novedades:**
 
 - **Pase de fotos más completo:** ordenar arrastrando las miniaturas, quitar y añadir fotos, GIF que se mueven y fotos HEIC del
@@ -32,6 +35,9 @@ Para añadir vídeos hace falta ffmpeg. En una ventana de Terminal: `winget inst
 ## English
 
 Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-or-later), with no warranty.
+
+**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and will report it
+to Kaspersky. The code is public and the file is built on GitHub. If you are not convinced, do not install it, or build it yourself.
 
 **What is new:**
 
