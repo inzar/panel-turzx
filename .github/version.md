@@ -12,6 +12,8 @@ marca, cuéntanoslo en Issues. El código es público y el archivo se compila en
   devuelve a su sitio.
 - **Página web en la pantalla:** escribe la dirección en los ajustes. Necesita Microsoft Edge.
 - **Clonar ventana:** en el menú del icono, copia en la pantalla una ventana abierta.
+  La página web y la ventana clonada son para mirar progresos, avisos o notificaciones, **no para ver vídeos**: se copian a menos de
+  20 imágenes por segundo y un vídeo se ve a saltos. Para vídeos, añádelos en los ajustes: así se ven fluidos.
 - **FPS del juego,** en el panel y en los temas. Necesita RivaTuner Statistics Server abierto.
 - **Elegir el disco** que enseñan los temas y del que sale la temperatura.
 - **Gráficas NVIDIA e Intel,** con LibreHardwareMonitor. **Sin probar:** no tenemos ninguna. Si tienes una, cuéntanos cómo va.
@@ -54,6 +56,8 @@ install it, or build it yourself.
   back in place.
 - **Web page on the screen:** type the address in the settings. Needs Microsoft Edge.
 - **Mirror a window:** the tray menu copies an open window to the screen.
+  The web page and the mirrored window are meant for checking progress, alerts or notifications, **not for watching videos**: they are
+  copied at fewer than 20 frames per second, so a video looks choppy. For videos, add them in the settings: they play smoothly that way.
 - **Game FPS,** on the panel and in themes. Needs RivaTuner Statistics Server running.
 - **Choose the disk** shown by themes and used for the temperature.
 - **NVIDIA and Intel graphics cards,** through LibreHardwareMonitor. **Untested:** we do not have one. If you do, tell us how it goes.

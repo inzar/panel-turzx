@@ -96,6 +96,8 @@ Al volver a abrirse, el programa sigue con lo último que se veía.
   tape. No la minimices; se cierra al elegir otra cosa.
 - **Clonar ventana** (menú del icono): copia una ventana abierta hasta que se cierre. Si otra la tapa del todo, los navegadores dejan de
   moverse, y si se minimiza se queda la última imagen.
+  La página web y la ventana clonada son para mirar progresos, avisos o notificaciones, **no para ver vídeos**: se copian a menos de
+  20 imágenes por segundo y un vídeo se ve a saltos. Para vídeos, añádelos en los ajustes: así se ven fluidos.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.
 - **Postura:** horizontal, vertical y las dos al revés. Un vídeo se pone del revés al momento, con el mismo archivo; para
   pasarlo de horizontal a vertical hace falta otro, porque se ve otra parte de la imagen.

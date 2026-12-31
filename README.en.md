@@ -99,6 +99,8 @@ When it starts again, the program goes back to whatever was showing last.
   another window covers it. Do not minimise it; it closes when you choose something else.
 - **Mirror a window** (tray menu): copies an open window until it is closed. Browsers stop updating when fully covered by another
   window, and a minimised window keeps its last picture.
+  The web page and the mirrored window are meant for checking progress, alerts or notifications, **not for watching videos**: they are
+  copied at fewer than 20 frames per second, so a video looks choppy. For videos, add them in the settings: they play smoothly that way.
 - **Brightness:** how bright it is, and the hours when it turns itself off.
 - **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped
   instantly, using the same file; switching it between horizontal and vertical needs another one, because a different
