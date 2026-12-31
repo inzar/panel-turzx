@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Convierte vídeos del PC al formato que reproduce la pantalla.
+use crate::idioma::tr;
 use crate::trf;
 use std::ffi::OsStr;
-use image::{ImageDecoder, ImageReader, RgbImage, imageops};
+use image::codecs::gif::GifDecoder;
+use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage, imageops};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::process::{Child, Command, Stdio};
+use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
+use windows::Storage::FileAccessMode;
+use windows::Storage::Streams::FileRandomAccessStream;
 
 const SIN_VENTANA_Y_BAJA_PRIORIDAD: u32 = 0x0800_0000 | 0x0000_4000;
 
@@ -74,11 +79,24 @@ const FUNDIDO: usize = 20;
 /// Separa las fotos de un pase; no puede salir en un nombre de Windows.
 pub const ENTRE_FOTOS: char = '|';
 
-/// Las fotos de un pase, o None si es un vídeo.
+fn es_gif(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+}
+
+/// Si puede ir en un pase.
+pub fn es_foto(p: &Path) -> bool {
+    es_gif(p) || p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "webp", "bmp", "heic", "heif"].iter().any(|f| e.eq_ignore_ascii_case(f)))
+}
+
+/// Las fotos de un pase, o None si es un vídeo. Un GIF solo es un vídeo.
 pub fn fotos(origen: &str) -> Option<Vec<PathBuf>> {
-    let es_foto = |p: &PathBuf| p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "webp", "bmp"].iter().any(|f| e.eq_ignore_ascii_case(f)));
     let todas: Vec<_> = origen.split(ENTRE_FOTOS).map(PathBuf::from).collect();
-    todas.iter().all(es_foto).then_some(todas)
+    (todas.iter().all(|p| es_foto(p)) && !(todas.len() == 1 && es_gif(&todas[0]))).then_some(todas)
+}
+
+/// Lo contrario de `fotos`.
+pub fn juntar(fotos: &[PathBuf]) -> String {
+    fotos.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(&ENTRE_FOTOS.to_string())
 }
 
 /// Una foto entera, derecha, y ella misma desenfocada para lo que sobra. Si casi lo llena todo, solo hay fondo.
@@ -102,29 +120,112 @@ impl Foto {
         }
         todo
     }
+
+    /// Cambia la imagen por otra de la misma forma, sin tocar el fondo desenfocado.
+    fn cambiar(&mut self, i: &DynamicImage) {
+        let ((w, h), filtro) = (self.fondo.dimensions(), imageops::FilterType::Triangle);
+        match &mut self.encima {
+            Some(e) => *e = sobre_negro(i.resize_exact(e.width(), e.height(), filtro)),
+            None => self.fondo = sobre_negro(i.resize_to_fill(w, h, filtro)),
+        }
+    }
 }
 
-/// Prepara una foto para una pantalla de w x h.
-pub fn abrir_foto(foto: &Path, (w, h): (u32, u32)) -> io::Result<Foto> {
+fn sobre_negro(i: DynamicImage) -> RgbImage {
+    let i = i.into_rgba8();
+    RgbImage::from_fn(i.width(), i.height(), |x, y| {
+        let [r, g, b, a] = i.get_pixel(x, y).0;
+        Rgb([r, g, b].map(|c| (c as u32 * a as u32 / 255) as u8))
+    })
+}
+
+/// Un GIF que se repite. Se va leyendo: entero podría no caber en la memoria.
+struct Gif {
+    ruta: PathBuf,
+    cuadros: Frames<'static>,
+    foto: Foto,
+    /// Milisegundos hasta los que vale el cuadro que hay puesto.
+    hasta: u32,
+}
+
+impl Gif {
+    fn cuadros(ruta: &Path) -> image::ImageResult<Frames<'static>> {
+        Ok(GifDecoder::new(BufReader::new(std::fs::File::open(ruta)?))?.into_frames())
+    }
+
+    /// Lo deja como se ve en ese momento. True si cambió.
+    fn avanzar(&mut self, ms: u32) -> io::Result<bool> {
+        let mut nuevo = None;
+        while ms >= self.hasta {
+            let cuadro = match self.cuadros.next() {
+                Some(Ok(c)) => c,
+                // acabado, o cortado: otra vez desde el principio
+                _ => {
+                    self.cuadros = Gif::cuadros(&self.ruta).map_err(io::Error::other)?;
+                    self.cuadros.next().ok_or(io::ErrorKind::InvalidData)?.map_err(io::Error::other)?
+                }
+            };
+            let (n, d) = cuadro.delay().numer_denom_ms();
+            let dura = n / d.max(1);
+            self.hasta += if dura < 20 { 100 } else { dura }; // como los navegadores
+            nuevo = Some(cuadro.into_buffer());
+        }
+        if let Some(c) = &nuevo {
+            self.foto.cambiar(&c.clone().into());
+        }
+        Ok(nuevo.is_some())
+    }
+}
+
+/// Las HEIC, que solo entiende Windows, y si tiene sus dos extensiones.
+fn leer_con_windows(foto: &Path) -> Result<DynamicImage, String> {
+    let leer = || {
+        let entera = std::path::absolute(foto)?; // no entiende las rutas con «/»
+        let flujo = FileRandomAccessStream::OpenAsync(&entera.as_os_str().into(), FileAccessMode::Read)?.join()?;
+        let d = BitmapDecoder::CreateAsync(&flujo)?.join()?;
+        // ya derecha y con los colores de una pantalla normal
+        let puntos = d
+            .GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &BitmapTransform::new()?, ExifOrientationMode::RespectExifOrientation, ColorManagementMode::ColorManageToSRgb)?
+            .join()?
+            .DetachPixelData()?;
+        windows::core::Result::Ok(RgbaImage::from_raw(d.OrientedPixelWidth()?, d.OrientedPixelHeight()?, puntos.to_vec()))
+    };
+    let falta = tr("para las HEIC, Windows necesita «Extensiones de imagen HEIF» y «Extensiones de vídeo HEVC», de Microsoft Store", "for HEIC, Windows needs “HEIF Image Extensions” and “HEVC Video Extensions”, from the Microsoft Store");
+    let i = leer().map_err(|e| format!("{falta} ({})", e.message()))?;
+    Ok(i.ok_or(falta)?.into())
+}
+
+fn leer_foto(foto: &Path) -> io::Result<DynamicImage> {
     let abrir = || {
         // por su contenido: hay muchas con la extensión cambiada
         let mut d = ImageReader::open(foto)?.with_guessed_format()?.into_decoder()?;
         let postura = d.orientation()?; // las del móvil vienen tumbadas
-        let mut i = image::DynamicImage::from_decoder(d)?;
+        let mut i = DynamicImage::from_decoder(d)?;
         i.apply_orientation(postura);
         image::ImageResult::Ok(i)
     };
-    let i = abrir().map_err(|e| {
+    let de_iphone = foto.extension().is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"));
+    abrir().or_else(|e| if de_iphone { leer_con_windows(foto) } else { Err(e.to_string()) }).map_err(|e| {
         let nombre = foto.file_name().unwrap_or_default().to_string_lossy();
         io::Error::other(trf!("No se pudo leer la foto «{nombre}»: {e}", "Could not read the photo “{nombre}”: {e}"))
-    })?;
+    })
+}
+
+/// La foto en pequeño, llenando ese tamaño.
+pub fn miniatura(foto: &Path, (w, h): (u32, u32)) -> io::Result<RgbImage> {
+    Ok(sobre_negro(leer_foto(foto)?.resize_to_fill(w, h, imageops::FilterType::Triangle)))
+}
+
+/// Prepara una foto para una pantalla de w x h.
+pub fn abrir_foto(foto: &Path, (w, h): (u32, u32)) -> io::Result<Foto> {
+    let i = leer_foto(foto)?;
     let filtro = imageops::FilterType::Triangle;
     let k = (w as f64 / i.width() as f64).min(h as f64 / i.height() as f64);
     if (i.width() as f64 * k) * (i.height() as f64 * k) > 0.9 * w as f64 * h as f64 {
-        return Ok(Foto { fondo: i.resize_to_fill(w, h, filtro).into_rgb8(), encima: None });
+        return Ok(Foto { fondo: sobre_negro(i.resize_to_fill(w, h, filtro)), encima: None });
     }
-    let i = i.resize(w, h, filtro).into_rgb8();
-    let poco = image::DynamicImage::from(i.clone()).resize_to_fill(w / 8, h / 8, filtro).into_rgb8();
+    let i = sobre_negro(i.resize(w, h, filtro));
+    let poco = DynamicImage::from(i.clone()).resize_to_fill(w / 8, h / 8, filtro).into_rgb8();
     let mut fondo = imageops::resize(&imageops::blur(&poco, 4.0), w, h, filtro);
     fondo.iter_mut().for_each(|c| *c /= 2);
     Ok(Foto { fondo, encima: Some(i) })
@@ -133,16 +234,24 @@ pub fn abrir_foto(foto: &Path, (w, h): (u32, u32)) -> io::Result<Foto> {
 /// Un vídeo con las fotos una detrás de otra, `segundos` cada una, sin salto al volver a empezar. Lo demás, como en `convertir`.
 pub fn convertir_fotos(fotos: &[PathBuf], destino: &Path, segundos: u32, lado: f64, giro: u8, cancelar: &AtomicBool, mut avance: impl FnMut(f64)) -> io::Result<()> {
     let por_foto = segundos as usize * 30;
-    let leer = |i: usize| {
-        let foto = abrir_foto(&fotos[i], if giro % 2 == 0 { (1920, 480) } else { (480, 1920) })?.en(lado);
-        Ok::<_, io::Error>(match giro % 4 {
+    let girada = |foto: &Foto| {
+        let foto = foto.en(lado);
+        match giro % 4 {
             0 => imageops::rotate90(&foto),
             1 => imageops::rotate180(&foto),
             2 => imageops::rotate270(&foto),
             _ => foto,
-        })
+        }
     };
-    let primera = leer(0)?;
+    let leer = |i: usize| {
+        let ruta = &fotos[i];
+        let foto = abrir_foto(ruta, if giro % 2 == 0 { (1920, 480) } else { (480, 1920) })?;
+        let imagen = girada(&foto);
+        // con la extensión cambiada no se mueve, pero se ve
+        let gif = if es_gif(ruta) { Gif::cuadros(ruta).ok() } else { None };
+        Ok::<_, io::Error>((imagen, gif.map(|cuadros| Gif { ruta: ruta.clone(), cuadros, foto, hasta: 0 })))
+    };
+    let (primera, mut gif) = leer(0)?;
     let mut args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "480x1920", "-r", "30", "-i", "pipe:0"].map(OsStr::new).to_vec();
     args.extend(CODIFICAR.map(OsStr::new));
     args.push(destino.as_ref());
@@ -152,10 +261,15 @@ pub fn convertir_fotos(fotos: &[PathBuf], destino: &Path, segundos: u32, lado: f
     let mut mandar = || {
         let mut esta = primera.clone();
         for i in 0..fotos.len() {
-            let siguiente = if i + 1 < fotos.len() { leer(i + 1)? } else { primera.clone() };
+            let (siguiente, otro_gif) = if i + 1 < fotos.len() { leer(i + 1)? } else { (primera.clone(), None) };
             for n in 0..por_foto {
                 if cancelar.load(Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
+                }
+                if let Some(g) = &mut gif
+                    && g.avanzar((n * 1000 / 30) as u32)?
+                {
+                    esta = girada(&g.foto);
                 }
                 let mezcla = (n + FUNDIDO).saturating_sub(por_foto) as u32;
                 if mezcla == 0 || fotos.len() == 1 {
@@ -167,7 +281,7 @@ pub fn convertir_fotos(fotos: &[PathBuf], destino: &Path, segundos: u32, lado: f
                 }
                 avance((i * por_foto + n + 1) as f64 / (fotos.len() * por_foto) as f64);
             }
-            esta = siguiente;
+            (esta, gif) = (siguiente, otro_gif);
         }
         Ok(())
     };
@@ -309,11 +423,32 @@ mod tests {
         }
         convertir_fotos(&fotos, &destino, 3, 0.5, 0, &AtomicBool::new(false), |_| ()).unwrap();
         assert!((duracion(&destino).unwrap() - 6.0).abs() < 0.1);
+        // un GIF en segundo lugar, rojo y verde cada medio segundo
+        let gif = en("turzx-3.gif");
+        let cuadro = |c| image::Frame::from_parts(image::RgbaImage::from_pixel(200, 200, image::Rgba(c)), 0, 0, image::Delay::from_numer_denom_ms(500, 1));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap()).encode_frames([cuadro([220, 0, 0, 255]), cuadro([0, 220, 0, 255])]).unwrap();
+        convertir_fotos(&[fotos[1].clone(), gif.clone()], &destino, 3, 0.5, 0, &AtomicBool::new(false), |_| ()).unwrap();
+        let verde = |s| fotograma(&destino, s, (480, 1920)).unwrap().get_pixel(240, 960)[1] > 150;
+        assert_eq!([3.2, 3.7, 4.2, 4.7].map(verde), [false, true, false, true]);
+        std::fs::remove_file(gif).unwrap();
         let r = convertir_fotos(&fotos, &destino, 3, 0.5, 0, &AtomicBool::new(true), |_| ());
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
         std::fs::write(&fotos[1], "esto no es una foto").unwrap();
         println!("{}", convertir_fotos(&fotos, &destino, 3, 0.5, 0, &AtomicBool::new(false), |_| ()).unwrap_err());
         std::fs::remove_file(&destino).unwrap();
+    }
+
+    #[test]
+    fn gif_en_un_pase() {
+        let archivo = std::env::temp_dir().join("turzx-pase.gif");
+        let cuadro = |c| image::Frame::from_parts(image::RgbaImage::from_pixel(60, 60, image::Rgba(c)), 0, 0, image::Delay::from_numer_denom_ms(200, 1));
+        image::codecs::gif::GifEncoder::new(std::fs::File::create(&archivo).unwrap()).encode_frames([cuadro([250, 0, 0, 255]), cuadro([0, 0, 250, 255])]).unwrap();
+        let foto = abrir_foto(&archivo, (400, 100)).unwrap();
+        let mut g = Gif { ruta: archivo.clone(), cuadros: Gif::cuadros(&archivo).unwrap(), foto, hasta: 0 };
+        let mut rojo = |ms| (g.avanzar(ms).unwrap(), g.foto.en(0.5).get_pixel(200, 50)[0] > 150);
+        // cambia a los 200 ms y a los 400 vuelve a empezar
+        assert_eq!([0, 100, 200, 399, 400, 5000].map(&mut rojo), [(true, true), (false, true), (true, false), (false, false), (true, true), (true, false)]);
+        std::fs::remove_file(archivo).unwrap();
     }
 
     #[test]
@@ -333,8 +468,26 @@ mod tests {
 
     #[test]
     fn que_es_un_pase() {
-        assert_eq!(fotos("C:/a.JPG|C:/b.png").unwrap().len(), 2);
-        assert!(fotos("C:/a.jpg|C:/b.mp4").is_none() && fotos("C:/b.gif").is_none() && fotos("").is_none());
+        assert_eq!(juntar(&fotos("C:/a.JPG|C:/b.png").unwrap()), "C:/a.JPG|C:/b.png");
+        assert!(fotos("C:/a.jpg|C:/b.mp4").is_none() && fotos("C:/b.gif").is_none() && fotos("C:/a.jpg|C:/b.GIF").is_some() && fotos("").is_none());
+    }
+
+    /// Fotos HEIC de verdad: FOTOS=carpeta SALIDA=carpeta cargo test fotos_heic -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn fotos_heic() {
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+        for a in std::fs::read_dir(std::env::var("FOTOS").unwrap()).unwrap().flatten().map(|a| a.path()).filter(|a| es_foto(a)) {
+            let t = std::time::Instant::now();
+            let nombre = a.file_name().unwrap().to_string_lossy();
+            match leer_foto(&a) {
+                Ok(i) => {
+                    println!("{nombre}: {}x{} en {:?}", i.width(), i.height(), t.elapsed());
+                    i.thumbnail(500, 500).to_rgb8().save(Path::new(&std::env::var("SALIDA").unwrap()).join(format!("{nombre}.png"))).unwrap();
+                }
+                Err(e) => println!("{e}"),
+            }
+        }
     }
 
     #[test]

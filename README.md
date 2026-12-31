@@ -20,11 +20,11 @@ identifica como `chs_88inch.dev1_rom1.90`.
 ## Qué hace
 
 - **Panel:** hora y fecha, canción con carátula, y los datos del PC que elijas: uso, temperatura, frecuencia y consumo
-  de CPU y GPU, memoria, discos, internet y volumen. En horizontal o en vertical.
+  de CPU y GPU, memoria, discos, internet, volumen y el tiempo que hace. En horizontal o en vertical.
 - **Vídeos de fondo:** los convierte, los sube a la pantalla (o a su tarjeta SD) y los reproduce en bucle.
 - **Editor:** eliges qué franja del vídeo se ve, y mueves, estiras u ocultas la hora, los datos y la música.
 - **Temas del programa original:** abre los archivos `.turtheme` de 8,8" que ya tengas, con datos reales. De momento,
-  fondo, vídeo, textos, barras y círculos. Junta el tema, su vídeo y sus letras en un solo archivo.
+  fondo, vídeo, textos, barras, círculos, agujas y gráficas. Junta el tema, su vídeo y sus letras en un solo archivo.
 - **Ventana de ajustes:** todas las opciones, con una vista previa antes de aplicarlas. Se abre desde el icono junto al reloj.
 - Escribe títulos en japonés, coreano y chino con las fuentes que ya trae Windows.
 
@@ -70,8 +70,11 @@ Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedar�
 Al volver a abrirse, el programa sigue con lo último que se veía.
 
 - **Qué se ve:** el panel, un vídeo o un tema. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
-- **Pase de fotos:** al añadir, elige varias a la vez (JPG, PNG, WebP o BMP). Van por orden de nombre, de 3 a 60 segundos cada una, y se
-  ven enteras, centradas o apoyadas en el lado que quieras. *Editar* cambia un pase ya hecho si las fotos siguen en el PC. Se guardan en la pantalla como un vídeo, así que también necesita ffmpeg.
+- **Pase de fotos:** al añadir, elige varias a la vez (JPG, PNG, WebP, BMP, HEIC del iPhone o GIF, que se mueven). Van por orden de nombre, de 3 a 60 segundos cada una, y se
+  ven enteras, centradas o apoyadas en el lado que quieras. *Editar* cambia un pase ya hecho si las fotos siguen en el PC. En su
+  ventana se ordenan arrastrando las miniaturas, y se añaden o quitan. Se guardan en la pantalla como un vídeo, así que también necesita ffmpeg.
+- **Ubicación:** dice dónde está guardado lo elegido y abre su carpeta. Los temas están en el PC; los vídeos y los pases, en la
+  pantalla, donde Windows no puede entrar, así que abre la del archivo original.
 - **Sobre el vídeo:** si se ve la hora, los datos y la música.
 - **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.
@@ -89,10 +92,14 @@ variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
 ## Límites conocidos
 
 - Mientras sube un vídeo, la pantalla se queda quieta, y la subida no se puede cancelar.
-- En los temas, los FPS y el tiempo que hace salen como «--». El ventilador de la CPU y la bomba de agua necesitan activar la placa
+- En los temas, los FPS salen como «--». El ventilador de la CPU y la bomba de agua necesitan activar la placa
   base en LibreHardwareMonitor (*File → Hardware → Motherboard*), y la temperatura del disco, que sea NVMe.
-- De los temas aún no se ven las agujas, gráficas ni algunas animaciones; al añadir uno se avisa de lo que
+- De los temas aún no se ven algunas animaciones; al añadir uno se avisa de lo que
   falta. Los temas y sus letras no vienen con el programa: son de sus autores.
+- El tiempo que hace viene de [open-meteo.com](https://open-meteo.com) (datos CC BY 4.0). Solo se le consulta si escribes una
+  ciudad en los ajustes y tienes ese dato a la vista, y solo se le manda la ciudad. Si hay varias con el mismo nombre, añade
+  el país: «Córdoba, España».
+- Las fotos HEIC necesitan dos extensiones de Microsoft Store: *Extensiones de imagen HEIF* y *Extensiones de vídeo HEVC*.
 - Los vídeos se reproducen sin sonido.
 - `espejo.exe`, que copia una ventana en la pantalla, es experimental.
 

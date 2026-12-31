@@ -22,11 +22,11 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 ## What it does
 
 - **Panel:** time and date, current song with cover art, and the PC stats you choose: usage, temperature,
-  clock and power of CPU and GPU, memory, disks, network and volume. Horizontal or vertical.
+  clock and power of CPU and GPU, memory, disks, network, volume and the weather. Horizontal or vertical.
 - **Background videos:** converts them, uploads them to the screen (or its SD card) and plays them in a loop.
 - **Editor:** choose which strip of the video is shown, and move, stretch or hide the clock, the PC stats and the music.
 - **Themes from the original program:** opens the 8.8" `.turtheme` files you already have, with live data. For now,
-  background, video, texts, bars and circles. It puts the theme, its video and its fonts in a single file.
+  background, video, texts, bars, circles, hands and charts. It puts the theme, its video and its fonts in a single file.
 - **Settings window:** every option, with a preview before you apply it. It opens from the icon next to the clock.
 - Shows titles in Japanese, Korean and Chinese using the fonts that come with Windows.
 
@@ -72,8 +72,11 @@ you press **Apply**. Right-click for a short menu to switch videos or exit.
 When it starts again, the program goes back to whatever was showing last.
 
 - **What is shown:** the panel, a video or a theme. Add videos, edit their boxes, and delete one or all of them there.
-- **Photo slideshow:** when adding, pick several at once (JPG, PNG, WebP or BMP). They play in name order, 3 to 60 seconds each, and are
-  shown whole, centred or resting on the side you choose. *Edit* changes an existing slideshow if the photos are still on the PC. They are stored on the screen as a video, so this needs ffmpeg too.
+- **Photo slideshow:** when adding, pick several at once (JPG, PNG, WebP, BMP, iPhone HEIC or GIF, which move). They play in name order, 3 to 60 seconds each, and are
+  shown whole, centred or resting on the side you choose. *Edit* changes an existing slideshow if the photos are still on the PC. Its
+  window lets you reorder them by dragging the thumbnails, and add or remove some. They are stored on the screen as a video, so this needs ffmpeg too.
+- **Location:** tells where the chosen item is stored and opens its folder. Themes are on the PC; videos and slideshows are on the
+  screen, which Windows cannot open, so it opens the folder of the original file.
 - **Over the video:** whether the clock, the stats and the music are shown.
 - **PC stats:** which ones are shown, on the panel and over the videos.
 - **Brightness:** how bright it is, and the hours when it turns itself off.
@@ -92,10 +95,14 @@ To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` o
 ## Known limitations
 
 - The screen freezes while a video is uploading, and the upload cannot be cancelled.
-- In themes, FPS and the weather are shown as “--”. The CPU fan and the water pump need the motherboard enabled in
+- In themes, FPS are shown as “--”. The CPU fan and the water pump need the motherboard enabled in
   LibreHardwareMonitor (*File → Hardware → Motherboard*), and the disk temperature needs an NVMe disk.
-- In themes, hands, charts and some animations are not shown yet; you are told what is missing when
+- In themes, some animations are not shown yet; you are told what is missing when
   you add one. Themes and their fonts are not included: they belong to their authors.
+- The weather comes from [open-meteo.com](https://open-meteo.com) (CC BY 4.0 data). It is only contacted if you type a city in
+  the settings and that stat is being shown, and only the city is sent. If several share the name, add the country:
+  “Córdoba, Spain”.
+- HEIC photos need two extensions from the Microsoft Store: *HEIF Image Extensions* and *HEVC Video Extensions*.
 - Videos play without sound.
 - `espejo.exe`, which mirrors a window on the screen, is experimental.
 

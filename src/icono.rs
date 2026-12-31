@@ -5,8 +5,9 @@ use crate::recorte::{self, Eleccion};
 use crate::{ajustes, tema};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
-use panel_turzx::video::{ENTRE_FOTOS, convertir, convertir_fotos, fotos, nombre_seguro};
+use panel_turzx::video::{ENTRE_FOTOS, convertir, convertir_fotos, es_foto, fotos, juntar, nombre_seguro};
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -165,14 +166,21 @@ pub fn pedir(p: Pedido) {
 
 /// Pide un vídeo del PC, o una o varias fotos.
 fn escoger(hwnd: HWND, titulo: &str) -> Option<String> {
-    let tipos = "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif;*.jpg;*.jpeg;*.png;*.webp;*.bmp";
+    let tipos = "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif;*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.heic;*.heif";
     let elegidos = pedir_archivos(hwnd, titulo, tr("Vídeos y fotos", "Videos and photos"), tipos, OFN_ALLOWMULTISELECT);
-    let origen = elegidos.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(&ENTRE_FOTOS.to_string());
+    let origen = juntar(&elegidos);
     if elegidos.len() > 1 && fotos(&origen).is_none() {
         avisar(tr("Elige un solo vídeo, o varias fotos.", "Choose a single video, or several photos."));
         return None;
     }
     Some(origen).filter(|o| !o.is_empty())
+}
+
+/// Pide fotos para añadir a un pase.
+pub fn escoger_fotos(hwnd: HWND) -> Vec<PathBuf> {
+    let mut f = pedir_archivos(hwnd, tr("Fotos para el pase", "Photos for the slideshow"), tr("Fotos", "Photos"), "*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.heic;*.heif;*.gif", OFN_ALLOWMULTISELECT);
+    f.retain(|p| es_foto(p)); // con «Todos los archivos» se puede elegir cualquier cosa
+    f
 }
 
 /// Pide un tema del programa original y lo añade. Devuelve su nombre.
@@ -247,12 +255,12 @@ pub fn anadir(hwnd: HWND) {
 /// Pregunta qué parte se ve, y convierte el vídeo o las fotos en otro hilo; el panel sigue mientras tanto.
 /// `viejo` es la ruta del pase que se edita: si cambian las fotos se hace otro y, ya subido, se borra ese.
 fn preparar(origen: String, diseno: Diseno, viejo: Option<String>) {
-    let diseno = Diseno { origen: origen.clone(), ..diseno };
+    let diseno = Diseno { origen, ..diseno };
     std::thread::spawn(move || {
         let listo = std::env::temp_dir().join("panel-turzx.mp4");
         *PROGRESO.lock().unwrap() = tr("Eligiendo qué parte se ve…", "Choosing what is shown…").into();
         let eleccion = match recorte::elegir(DATOS.load(Relaxed) || viejo.is_some(), diseno.clone(), viejo) {
-            Ok(Some(Eleccion { diseno: d, viejo: Some(ruta), .. })) if (d.segundos, d.lado) == (diseno.segundos, diseno.lado) => {
+            Ok(Some(Eleccion { diseno: d, viejo: Some(ruta), .. })) if (d.segundos, d.lado, &d.origen) == (diseno.segundos, diseno.lado, &diseno.origen) => {
                 recolocar(ruta, d);
                 return acabar(&listo);
             }
@@ -268,7 +276,7 @@ fn preparar(origen: String, diseno: Diseno, viejo: Option<String>) {
         };
         CANCELAR.store(false, Relaxed);
         CONVIRTIENDO.store(true, Relaxed);
-        let (fotos, origen) = (fotos(&origen), PathBuf::from(origen));
+        let (fotos, origen) = (fotos(&eleccion.diseno.origen), PathBuf::from(&eleccion.diseno.origen));
         let fase = if fotos.is_some() { tr("Preparando las fotos", "Preparing the photos") } else { tr("Convirtiendo vídeo", "Converting video") };
         *PROGRESO.lock().unwrap() = format!("{fase}…"); // hasta el primer porcentaje, o si no se sabe cuánto dura
         rotular(&format!("{fase}…"));
@@ -339,6 +347,49 @@ pub fn editar(ruta: String) {
         }
         ANADIENDO.store(false, Relaxed);
     });
+}
+
+/// Dice dónde está guardado lo elegido en la lista (None = el panel), y ofrece abrir la carpeta del PC.
+pub fn ubicacion(hwnd: HWND, que: Option<String>) {
+    let (texto, abrir) = match &que {
+        None => {
+            let c = diseno::carpeta();
+            (trf!(
+                "Los temas y los ajustes están en el PC:\n{}\n\nLos vídeos y los pases de fotos están en la pantalla, no en el PC. Elige uno en la lista para ver de dónde salió.",
+                "Themes and settings are on the PC:\n{}\n\nVideos and slideshows are on the screen, not on the PC. Choose one in the list to see where it came from.",
+                c.display()
+            ), c)
+        }
+        Some(t) if tema::es(t) => {
+            let c = tema::archivo(t);
+            (trf!("Este tema está en el PC:\n{}", "This theme is on the PC:\n{}", c.display()), c)
+        }
+        Some(v) => {
+            let origen = diseno::leer(v).origen;
+            let original = PathBuf::from(origen.split(ENTRE_FOTOS).next().unwrap_or_default());
+            let de = if origen.is_empty() {
+                tr("No se sabe de qué archivo del PC salió.", "The PC file it came from is not known.").into()
+            } else if !original.exists() {
+                trf!("Se hizo con este archivo del PC, que ya no está ahí:\n{}", "It was made from this PC file, which is no longer there:\n{}", original.display())
+            } else if let Some(f) = fotos(&origen).filter(|f| f.len() > 1) {
+                trf!("Se hizo con {} fotos del PC, que están en:\n{}", "It was made from {} photos on the PC, which are in:\n{}", f.len(), original.with_file_name("").display())
+            } else {
+                trf!("Se hizo con este archivo del PC:\n{}", "It was made from this PC file:\n{}", original.display())
+            };
+            (trf!("Está guardado en la pantalla, donde Windows no puede entrar:\n{v}\n\n{de}", "It is stored on the screen, where Windows cannot look:\n{v}\n\n{de}"), original)
+        }
+    };
+    let (texto, botones) = if abrir.exists() {
+        (texto + tr("\n\n¿Abrir la carpeta?", "\n\nOpen the folder?"), MB_YESNO)
+    } else {
+        (texto, MB_OK)
+    };
+    let r = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(texto), &HSTRING::from(programa_nombre()), botones | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+    if r == IDYES {
+        // a su manera: las comillas solo alrededor de la ruta
+        let orden = if abrir.is_dir() { format!("\"{}\"", abrir.display()) } else { format!("/select,\"{}\"", abrir.display()) };
+        avisar_si(std::process::Command::new("explorer.exe").raw_arg(orden).spawn().map(drop));
+    }
 }
 
 /// Pregunta antes. Son rutas en la pantalla.

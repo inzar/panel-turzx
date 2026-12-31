@@ -11,6 +11,7 @@ use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO};
 use panel_turzx::trf;
 use panel_turzx::video::nombre_seguro;
+use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,25 @@ enum Pieza {
     Texto { que: Que, x: f32, y: f32, alinear: f32, color: Color, letra: Box<Letra> },
     Barra { dato: Option<u32>, zona: [i32; 4], sentido: u8, borde: i32, radio: i32, color: Color, fondo: Option<Color> },
     Arco { dato: Option<u32>, aro: Aro, trozos: bool, reves: bool, color: Color, fondo: Option<Color> },
+    /// La imagen, puesta en `sitio` contando desde el centro, da `total` grados a su alrededor cuando el dato está al máximo.
+    Aguja { dato: Option<u32>, img: RgbaImage, centro: (f32, f32), sitio: (f32, f32), desde: f32, total: f32 },
+    Grafica(Grafica),
+}
+
+struct Grafica {
+    dato: Option<u32>,
+    zona: [i32; 4],
+    /// Puntos entre dos lecturas.
+    paso: i32,
+    /// El valor que llega arriba del todo.
+    maximo: f64,
+    /// Si lo nuevo sale por la derecha.
+    derecha: bool,
+    linea: Option<(Color, f32)>,
+    relleno: Option<(Color, f32)>,
+    marco: Option<(Color, i32)>,
+    /// La última lectura, la primera.
+    historia: VecDeque<f64>,
 }
 
 /// Ángulos en grados, desde arriba y en el sentido del reloj.
@@ -106,6 +126,10 @@ fn temas() -> PathBuf {
     carpeta().join("temas")
 }
 
+pub fn archivo(nombre: &str) -> PathBuf {
+    temas().join(nombre)
+}
+
 /// Los que se han añadido, por orden alfabético.
 pub fn lista() -> Vec<String> {
     let archivos = std::fs::read_dir(temas()).into_iter().flatten().flatten();
@@ -145,6 +169,7 @@ fn dato(nombre: &str) -> Option<u32> {
         "DOWNDSPEED" => medidas::BAJADA,
         "UPSPEED" => medidas::SUBIDA,
         "Volume" => medidas::VOLUMEN,
+        "Weather" => medidas::TIEMPO,
         _ => return None,
     })
 }
@@ -169,19 +194,40 @@ fn color(a: &Archivo, v: &Valor) -> Option<Color> {
     Some(Rgb([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
 }
 
+/// El color y lo que tapa, de 0 a 1.
+fn con_alfa(a: &Archivo, v: &Valor) -> Option<(Color, f32)> {
+    let con_nombre = a.num(v, "state") as u32 & 1 == 1;
+    let alfa = if con_nombre { 1.0 } else { (a.num(v, "value") as u32 >> 24) as f32 / 255.0 };
+    color(a, v).map(|c| (c, alfa)).filter(|c| c.1 > 0.0)
+}
+
+/// En la unidad del original: MHz y KB/s.
+fn en_original(id: u32, v: f64) -> f64 {
+    match id {
+        medidas::CPU_GHZ | medidas::GPU_GHZ => v * 1e3,
+        medidas::BAJADA | medidas::SUBIDA => v / 1e3,
+        _ => v,
+    }
+}
+
 /// Como el original: sin decimales y con la unidad pegada.
 fn escrito(d: Option<&Dato>, id: u32, unidad: bool) -> String {
-    let Some(v) = d.and_then(|d| d.valor) else { return "--".into() };
+    let Some((d, v)) = d.and_then(|d| Some((d, d.valor?))) else { return "--".into() };
     let (v, u) = match id {
-        medidas::CPU_GHZ | medidas::GPU_GHZ => (v * 1e3, "M"),
+        medidas::CPU_GHZ | medidas::GPU_GHZ => (en_original(id, v), "M"),
         medidas::RAM_MB | medidas::RAM_LIBRE | medidas::VRAM_MB => (v, "M"),
         medidas::RAM_GB => return format!("{v:.1}{}", if unidad { "G" } else { "" }),
         medidas::CPU_V | medidas::GPU_V => return format!("{v:.2}{}", if unidad { "V" } else { "" }),
         medidas::CPU_VENT | medidas::GPU_VUELTAS | medidas::BOMBA => (v, "R"),
         medidas::CPU_TEMP | medidas::GPU_TEMP | medidas::DISCO_TEMP => (v, "°"),
         medidas::CPU_W | medidas::GPU_W => (v, "W"),
+        medidas::TIEMPO => {
+            let mut cielo = d.nombre.to_lowercase();
+            cielo.get_mut(..1).map(str::make_ascii_uppercase); // ninguno empieza con acento
+            return format!("{cielo}  {v:.0}°");
+        }
         medidas::BAJADA | medidas::SUBIDA if unidad && v >= 999_500.0 => return format!("{:.1}MB/s", v / 1e6),
-        medidas::BAJADA | medidas::SUBIDA => (v / 1e3, "KB/s"),
+        medidas::BAJADA | medidas::SUBIDA => (en_original(id, v), "KB/s"),
         _ => (v, "%"),
     };
     format!("{v:.0}{}", if unidad { u } else { "" })
@@ -314,8 +360,8 @@ impl Tema {
                 "GraphItem" => t.escrito(a, &cosas, e)?,
                 "GraphStatuBar" => t.barra(a, e),
                 "GraphArchBar" => t.arco(a, e),
-                "GraphClock" => t.falta(tr("agujas", "gauges with hands")),
-                "GraphLine" => t.falta(tr("gráficas", "line charts")),
+                "GraphClock" => t.aguja(a, e),
+                "GraphLine" => t.grafica(a, e),
                 "GraphAnimation" => t.falta(tr("animaciones", "animations")),
                 _ => t.falta(tr("otros elementos", "other elements")),
             }
@@ -373,7 +419,6 @@ impl Tema {
         if matches!(que, Que::Falta) {
             self.falta(match a.texto(m, "DataName") {
                 "FPS" => tr("los FPS (se ven como «--»)", "FPS (shown as “--”)"),
-                "Weather" => tr("el tiempo que hace (se ve como «--»)", "the weather (shown as “--”)"),
                 _ => tr("algún otro dato (se ve como «--»)", "some other stat (shown as “--”)"),
             });
         }
@@ -428,6 +473,55 @@ impl Tema {
         let fondo = color(a, a.campo(e, "BackColor")).filter(|_| a.num(e, "trBack") == 0.0);
         let frente = color(a, a.campo(e, "FrontColor")).unwrap_or(Rgb([255; 3]));
         self.piezas.push(Pieza::Arco { dato, aro, trozos: a.num(e, "useBlock") != 0.0, reves: a.num(e, "revert") != 0.0, color: frente, fondo });
+    }
+
+    fn aguja(&mut self, a: &Archivo, e: &Valor) {
+        let Valor::Bytes(b) = a.campo(a.campo(e, "bitmap"), "Data") else { return };
+        let Ok(img) = image::load_from_memory(&a.bytes[b.clone()]) else {
+            return self.falta(tr("alguna imagen", "some image"));
+        };
+        let dato = dato_de(a, a.campo(e, "m_data"));
+        self.vistos |= dato.map_or(0, |id| 1 << id);
+        let (n, (x, y)) = (|c: &str| a.num(e, c).clamp(-9e3, 9e3) as f32, Tema::sitio(a, e));
+        self.piezas.push(Pieza::Aguja { dato, img: img.into_rgba8(), centro: (n("centerX"), n("centerY")), sitio: (x as f32, y as f32), desde: n("angle"), total: n("endAngle") });
+    }
+
+    fn grafica(&mut self, a: &Archivo, e: &Valor) {
+        let dato = dato_de(a, a.campo(e, "m_data"));
+        self.vistos |= dato.map_or(0, |id| 1 << id);
+        let ((x, y), n) = (Tema::sitio(a, e), |c: &str| a.num(e, c).clamp(0.0, 4e3) as i32);
+        self.piezas.push(Pieza::Grafica(Grafica {
+            dato,
+            zona: [x, y, n("width"), n("height")],
+            paso: n("columnWidth").max(1),
+            maximo: a.num(e, "maxValue").max(1.0),
+            derecha: a.num(e, "rollDirection") != 0.0,
+            linea: con_alfa(a, a.campo(e, "LineColor")).map(|c| (c.0, n("lineWidth") as f32)),
+            relleno: con_alfa(a, a.campo(e, "FillColor")),
+            marco: con_alfa(a, a.campo(e, "BorderColor")).map(|c| (c.0, n("borderWidth"))).filter(|m| m.1 > 0),
+            historia: VecDeque::new(),
+        }));
+    }
+
+    /// Añade una lectura a las gráficas.
+    pub fn apuntar(&mut self, datos: &[Dato]) {
+        for p in &mut self.piezas {
+            if let Pieza::Grafica(g) = p {
+                let v = datos.iter().find(|d| Some(d.id) == g.dato).and_then(|d| d.valor);
+                g.historia.push_front(g.dato.zip(v).map_or(0.0, |(id, v)| en_original(id, v)));
+                g.historia.truncate((g.zona[2] / g.paso) as usize + 2);
+            }
+        }
+    }
+
+    /// Llena las gráficas con algo inventado, para la vista previa.
+    pub fn inventar(&mut self) {
+        for p in &mut self.piezas {
+            if let Pieza::Grafica(g) = p {
+                let onda = |i: i32| 0.45 + 0.2 * (i as f64 * 0.35).sin() + 0.15 * (i as f64 * 0.9).sin();
+                g.historia = (0..g.zona[2] / g.paso + 2).map(|i| g.maximo * onda(i)).collect();
+            }
+        }
     }
 
     pub fn tumbado(&self) -> bool {
@@ -493,6 +587,12 @@ impl Tema {
                     let lleno = llenos(aro.total, parte as f32, *trozos, *reves);
                     arco(&mut img, aro, &lleno, *color);
                 }
+                Pieza::Aguja { dato, img: i, centro, sitio, desde, total } => {
+                    let d = datos.iter().find(|d| Some(d.id) == *dato);
+                    let parte = d.and_then(|d| d.parte).unwrap_or(0.0).clamp(0.0, 1.0);
+                    girada(&mut img, i, *centro, *sitio, desde + total * parte as f32);
+                }
+                Pieza::Grafica(g) => g.pintar(&mut img),
             }
         }
         img
@@ -502,6 +602,69 @@ impl Tema {
 fn poner(img: &mut RgbImage, encima: &RgbaImage, x: i64, y: i64) {
     for (px, py, Rgba([r, g, b, a])) in encima.enumerate_pixels() {
         mezclar(img, (x + px as i64) as i32, (y + py as i64) as i32, Rgb([*r, *g, *b]), *a as f32 / 255.0);
+    }
+}
+
+impl Grafica {
+    fn pintar(&self, img: &mut RgbImage) {
+        let [x, y, w, h] = self.zona;
+        let alto = |i: usize| self.historia.get(i).map(|v| h as f32 * (1.0 - (v / self.maximo).clamp(0.0, 1.0) as f32));
+        // a esa distancia de lo más nuevo
+        let en = |lejos: i32| {
+            let (i, parte) = ((lejos / self.paso) as usize, (lejos % self.paso) as f32 / self.paso as f32);
+            let a = alto(i)?;
+            Some(if parte > 0.0 { a + (alto(i + 1)? - a) * parte } else { a })
+        };
+        for c in 0..w {
+            let (Some(a), Some(b)) = (en(c), en(c + 1)) else { break };
+            let px = if self.derecha { x + w - 1 - c } else { x + c };
+            let mut tramo = |desde: f32, hasta: f32, (color, tapa): (Color, f32)| {
+                for f in desde.floor() as i32..hasta.ceil() as i32 {
+                    let cubre = hasta.min(f as f32 + 1.0) - desde.max(f as f32);
+                    mezclar(img, px, y + f, color, cubre * tapa);
+                }
+            };
+            if let Some(r) = self.relleno {
+                tramo((a + b) / 2.0, h as f32, r);
+            }
+            if let Some((color, grueso)) = self.linea {
+                tramo(a.min(b) - grueso / 2.0, a.max(b) + grueso / 2.0, (color, 1.0));
+            }
+        }
+        if let Some((color, g)) = self.marco {
+            for lado in [[x, y, w, g], [x, y + h, w + g, g], [x, y, g, h], [x + w, y, g, h]] {
+                caja(img, lado, 0, color);
+            }
+        }
+    }
+}
+
+/// Pone una imagen girada alrededor de `centro`. `sitio` es su esquina sin girar, contando desde él.
+fn girada(img: &mut RgbImage, i: &RgbaImage, (cx, cy): (f32, f32), (sx, sy): (f32, f32), grados: f32) {
+    let (sen, cos) = grados.to_radians().sin_cos();
+    let (w, h) = (i.width() as f32, i.height() as f32);
+    let esquinas = [(sx, sy), (sx + w, sy), (sx, sy + h), (sx + w, sy + h)].map(|(x, y)| (cx + x * cos - y * sen, cy + x * sen + y * cos));
+    let tramo = |v: [f32; 4], largo: u32| {
+        let (a, b) = v.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        (a - 1.0).max(0.0) as i32..((b + 2.0).max(0.0) as i32).min(largo as i32)
+    };
+    let (xs, ys) = (tramo(esquinas.map(|e| e.0), img.width()), tramo(esquinas.map(|e| e.1), img.height()));
+    for (x, y) in ys.flat_map(|y| xs.clone().map(move |x| (x, y))) {
+        let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+        let (u, v) = (dx * cos + dy * sen - sx - 0.5, dy * cos - dx * sen - sy - 0.5);
+        // entre los cuatro puntos más cercanos, cada uno con lo que pesa y lo que tapa
+        let (mut suma, mut tapa) = ([0.0; 3], 0.0);
+        for (px, py) in [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| (u.floor() as i64 + a, v.floor() as i64 + b)) {
+            let (Ok(ix), Ok(iy)) = (u32::try_from(px), u32::try_from(py)) else { continue };
+            if let Some(p) = i.get_pixel_checked(ix, iy) {
+                let peso = (1.0 - (u - px as f32).abs()) * (1.0 - (v - py as f32).abs()) * p[3] as f32 / 255.0;
+                (0..3).for_each(|c| suma[c] += p[c] as f32 * peso);
+                tapa += peso;
+            }
+        }
+        if tapa > 0.0 {
+            mezclar(img, x, y, Rgb(suma.map(|c| (c / tapa).round() as u8)), tapa);
+        }
     }
 }
 
@@ -686,6 +849,39 @@ mod tests {
     }
 
     #[test]
+    fn agujas_y_graficas() {
+        let blanco = Rgb([255; 3]);
+        let mut img = RgbImage::new(100, 100);
+        // un punto grueso a la izquierda del centro; con un cuarto de vuelta queda arriba
+        let punto = RgbaImage::from_pixel(6, 6, Rgba([255; 4]));
+        girada(&mut img, &punto, (50.0, 50.0), (-33.0, -3.0), 90.0);
+        let en = |i: &RgbImage, x, y| i.get_pixel(x, y)[0];
+        assert_eq!((en(&img, 50, 20), en(&img, 20, 50), en(&img, 80, 50), en(&img, 50, 80)), (255, 0, 0, 0));
+        girada(&mut img, &punto, (-900.0, 9e3), (0.0, 0.0), 45.0); // fuera no lo cierra
+
+        let mut g = Grafica { dato: None, zona: [10, 10, 40, 20], paso: 10, maximo: 100.0, derecha: true, linea: None, relleno: Some((blanco, 1.0)), marco: None, historia: [100.0, 100.0, 0.0].into() };
+        let pintar = |g: &Grafica| {
+            let mut i = RgbImage::new(100, 100);
+            g.pintar(&mut i);
+            i
+        };
+        let i = pintar(&g);
+        assert_eq!((en(&i, 48, 11), en(&i, 32, 11), en(&i, 32, 29), en(&i, 25, 29), en(&i, 48, 30)), (255, 0, 255, 0, 0));
+        g.derecha = false;
+        assert_eq!((en(&pintar(&g), 11, 11), en(&pintar(&g), 48, 29)), (255, 0));
+        (g.historia, g.zona, g.paso) = ([f64::NAN, 1e300].into(), [-9000, -9000, 0, 0], 1);
+        pintar(&g);
+        // cada lectura entra por delante, en la unidad del tema, y no crecen sin fin
+        g = Grafica { dato: Some(medidas::CPU_GHZ), zona: [0, 0, 40, 20], paso: 10, historia: VecDeque::new(), ..g };
+        let mut t = Tema { fondo: RgbImage::new(1, 1), piezas: vec![Pieza::Grafica(g)], video: None, pide_video: String::new(), vistos: 0, letras: vec![], faltan: vec![] };
+        for v in 1..50 {
+            t.apuntar(&[Dato { id: medidas::CPU_GHZ, valor: Some(v as f64), nombre: String::new(), texto: String::new(), parte: None, alerta: false }]);
+        }
+        let Pieza::Grafica(g) = &t.piezas[0] else { unreachable!() };
+        assert_eq!((g.historia.len(), g.historia[0], g.historia[1]), (6, 49_000.0, 48_000.0));
+    }
+
+    #[test]
     fn todo_en_un_archivo() {
         let mut bytes = vec![0, 1, 0, 0, 0];
         bytes.extend([255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0, 11]); // sin objetos
@@ -718,7 +914,8 @@ mod tests {
             match anadir(&a.path()) {
                 Ok((n, faltan)) => {
                     let leido = t.elapsed();
-                    let x = Tema::abrir(&n).unwrap();
+                    let mut x = Tema::abrir(&n).unwrap();
+                    x.inventar();
                     if x.video.is_some() {
                         // sobre magenta, para ver qué deja pasar
                         let e = x.encima(&ahora, &medidas::ejemplo(x.vistos));

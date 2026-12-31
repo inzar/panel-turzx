@@ -19,6 +19,7 @@ mod medidas;
 mod nrbf;
 mod recorte;
 mod tema;
+mod tiempo;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, point};
 use datos::{Musica, que_suena};
@@ -737,6 +738,9 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                 let puesto = tema.as_ref().map(|t| &t.1).or(video.as_ref().and_then(|v| v.tema.as_ref()));
                 lector.leer(puesto.map_or(medidas::VISTOS.load(Relaxed), |t| t.vistos))
             };
+            if let Some(t) = tema.as_mut().map(|t| &mut t.1).or(video.as_mut().and_then(|v| v.tema.as_mut())) {
+                t.apuntar(&datos);
+            }
         }
         if let Some(v) = &mut video {
             match v.vigilar(&mut pantalla, (v.tema.is_some() || icono::DATOS.load(Relaxed)).then_some(&datos), musica.as_ref()) {

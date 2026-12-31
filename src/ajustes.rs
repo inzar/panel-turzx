@@ -5,7 +5,7 @@ use crate::diseno::{self, Diseno};
 use crate::icono::{self, Pedido};
 use crate::recorte::{escala_windows, hijo, volcar};
 use crate::tema::{self, Tema};
-use crate::{medidas, previa};
+use crate::{medidas, previa, tiempo};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
@@ -29,6 +29,7 @@ const POSTURA: i32 = 105;
 const AVISO: i32 = 106;
 const PARAR: i32 = 107;
 const ANADIR_TEMA: i32 = 108;
+const UBICACION: i32 = 109;
 const ENCIMA: i32 = 110;
 /// Casillas de las cajas, en el orden de diseno::nombres().
 const VER: i32 = 111;
@@ -36,6 +37,7 @@ const NIVEL: i32 = 120;
 const APAGAR: i32 = 121;
 const DESDE: i32 = 122;
 const HASTA: i32 = 123;
+const CIUDAD: i32 = 124;
 /// Más el número del dato.
 const MEDIDA: i32 = 200;
 
@@ -53,12 +55,14 @@ struct General {
     vistos: u64,
     encima: bool,
     brillo: Brillo,
+    /// La del tiempo que hace.
+    ciudad: String,
 }
 
 impl General {
     fn real() -> Self {
         let que = icono::ESTADO.lock().unwrap().actual.clone();
-        General { que, vistos: medidas::VISTOS.load(Relaxed), encima: icono::DATOS.load(Relaxed), brillo: brillo::actual() }
+        General { que, vistos: medidas::VISTOS.load(Relaxed), encima: icono::DATOS.load(Relaxed), brillo: brillo::actual(), ciudad: tiempo::ciudad() }
     }
 }
 
@@ -122,7 +126,8 @@ impl Ajustes {
         self.guardado = guardado(&que);
         // si no se puede leer, la vista previa sale vacía y al aplicarlo se dice por qué
         self.tema = que.as_deref().filter(|q| tema::es(q)).and_then(|q| Tema::abrir(q).ok());
-        if let Some(t) = &self.tema {
+        if let Some(t) = &mut self.tema {
+            t.inventar();
             self.guardado.giro = t.giro(self.guardado.giro);
         }
         self.no_cabe = false;
@@ -342,6 +347,9 @@ fn aplicar(hwnd: HWND) {
     if e.brillo != real.brillo {
         icono::avisar_si(brillo::cambiar(e.brillo));
     }
+    if e.ciudad != real.ciudad {
+        icono::avisar_si(tiempo::cambiar(&e.ciudad));
+    }
     if e.vistos != real.vistos {
         icono::pedir(Pedido::Medidas(e.vistos));
     }
@@ -417,6 +425,7 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     Some(t) if tema::es(&t) => icono::borrar_tema(hwnd, &t),
                     v => icono::borrar(hwnd, v.into_iter().collect()),
                 },
+                UBICACION => icono::ubicacion(hwnd, con(|a| a.elegido.que.clone()).flatten()),
                 BORRAR_TODOS => icono::borrar(hwnd, con(|a| a.videos.clone()).unwrap_or_default()),
                 RECUADROS => {
                     if let Some(v) = video() {
@@ -436,6 +445,14 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 NIVEL if aviso == CBN_SELCHANGE => {
                     let i = elegido(CB_GETCURSEL) as usize;
                     cambiar(|a| a.elegido.brillo.nivel = NIVELES.get(i).copied());
+                }
+                CIUDAD if aviso == EN_CHANGE => {
+                    let mut t = [0u16; 100];
+                    let n = unsafe { GetWindowTextW(HWND(lp.0 as _), &mut t) } as usize;
+                    con(|a| {
+                        a.elegido.ciudad = String::from_utf16_lossy(&t[..n]).trim().into();
+                        a.informar(); // sin refrescar: la vista previa no cambia
+                    });
                 }
                 APAGAR => cambiar(|a| a.elegido.brillo.apagar ^= true),
                 DESDE | HASTA if aviso == CBN_SELCHANGE => {
@@ -505,7 +522,8 @@ pub fn abrir() -> Result<()> {
         nuevo(w!("LISTBOX"), "", boton | WS_BORDER.0 | WS_VSCROLL.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, LISTA, [14, 24, 272, 138])?;
         nuevo(b, tr("Añadir vídeo o fotos…", "Add video or photos…"), boton, ANADIR, [14, 168, 164, 28])?;
         nuevo(b, tr("Añadir tema…", "Add theme…"), boton, ANADIR_TEMA, [184, 168, 102, 28])?;
-        nuevo(b, tr("Editar pase o recuadros…", "Edit slideshow or boxes…"), boton, RECUADROS, [14, 202, 272, 28])?;
+        nuevo(b, tr("Editar pase o recuadros…", "Edit slideshow or boxes…"), boton, RECUADROS, [14, 202, 182, 28])?;
+        nuevo(b, tr("Ubicación…", "Location…"), boton, UBICACION, [202, 202, 84, 28])?;
         nuevo(b, tr("Borrar…", "Delete…"), boton, BORRAR, [14, 236, 132, 28])?;
         nuevo(b, tr("Borrar vídeos…", "Delete videos…"), boton, BORRAR_TODOS, [154, 236, 132, 28])?;
         nuevo(s, tr("Postura:", "Orientation:"), 0, -1, [14, 284, 80, 22])?;
@@ -514,8 +532,9 @@ pub fn abrir() -> Result<()> {
 
         nuevo(b, tr("Datos del PC", "PC stats"), grupo, -1, [316, 0, 364, 322])?;
         let filas = medidas::catalogo().len().div_ceil(2);
+        let paso = (290 / filas as i32).min(24); // con muchos discos, más juntos
         for (i, &id) in medidas::catalogo().iter().enumerate() {
-            let sitio = [330 + (i / filas) as i32 * 172, 24 + (i % filas) as i32 * 24, 168, 22];
+            let sitio = [330 + (i / filas) as i32 * 172, 24 + (i % filas) as i32 * paso, 168, paso.min(22)];
             nuevo(b, &medidas::etiqueta(id), casilla, MEDIDA + id as i32, sitio)?;
         }
 
@@ -524,13 +543,17 @@ pub fn abrir() -> Result<()> {
         for (i, nombre) in diseno::nombres().into_iter().enumerate() {
             nuevo(b, nombre, casilla, VER + i as i32, [730, 50 + i as i32 * 26, 200, 22])?;
         }
-        nuevo(b, tr("Brillo", "Brightness"), grupo, -1, [696, 158, 264, 164])?;
+        nuevo(b, tr("Brillo", "Brightness"), grupo, -1, [696, 158, 264, 130])?;
         let niveles = nuevo(w!("COMBOBOX"), "", lista, NIVEL, [710, 184, 110, 200])?;
         nuevo(b, tr("Apagarla a unas horas", "Turn it off at certain hours"), casilla, APAGAR, [710, 222, 236, 22])?;
         nuevo(s, tr("de", "from"), 0, -1, [710, 258, 34, 22])?;
         let desde = nuevo(w!("COMBOBOX"), "", lista, DESDE, [746, 254, 78, 260])?;
         nuevo(s, tr("a", "to"), CENTRADO, -1, [826, 258, 24, 22])?;
         let hasta = nuevo(w!("COMBOBOX"), "", lista, HASTA, [852, 254, 78, 260])?;
+
+        nuevo(s, tr("Ciudad (tiempo):", "City (weather):"), 0, -1, [700, 300, 104, 22])?;
+        // no se vuelve a escribir desde el programa: avisaría de un cambio con AJUSTES cogido
+        nuevo(w!("EDIT"), &tiempo::ciudad(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, CIUDAD, [808, 297, 152, 24])?;
 
         nuevo(s, "", 0, AVISO, [0, 344, 560, 22])?;
         nuevo(b, tr("Cancelar conversión", "Cancel conversion"), boton, PARAR, [566, 338, 150, 30])?;

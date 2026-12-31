@@ -6,8 +6,10 @@ use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::opacidad;
 use panel_turzx::trf;
-use panel_turzx::video::{Foto, abrir_foto, duracion, fotograma, fotos};
+use panel_turzx::video::{Foto, abrir_foto, duracion, fotograma, fotos, juntar, miniatura};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::io;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -25,6 +27,17 @@ const MK_SHIFT: usize = 4;
 const POSTURA: i32 = 11;
 const DURACION: i32 = 12;
 const ANTERIOR: i32 = 13;
+const ANTES: i32 = 14;
+const DESPUES: i32 = 15;
+const QUITAR: i32 = 16;
+const ANADIR: i32 = 17;
+/// Debajo de la foto, las miniaturas de todo el pase: alto de la tira, tamaño de cada una, lo que ocupa con su hueco y margen.
+const TIRA: f64 = 84.0;
+const MINI: (f64, f64) = (96.0, 60.0);
+const CELDA: f64 = 104.0;
+const ORILLA: f64 = 12.0;
+/// Aviso de que hay una miniatura más.
+const OTRA_MINI: u32 = WM_APP + 1;
 /// Temporizador que pasa las fotos.
 const PASAR: usize = 1;
 /// Segundos que puede durar cada foto.
@@ -55,6 +68,13 @@ struct Vista {
     origen: Option<PathBuf>,
     /// Las fotos, si es un pase. Se ven enteras: en vez de recortar se elige dónde se apoyan.
     fotos: Vec<PathBuf>,
+    /// Las ya hechas; las va dejando otro hilo.
+    minis: Arc<Mutex<HashMap<PathBuf, RgbImage>>>,
+    /// Lo que se ha corrido la tira, y si se está arrastrando una miniatura.
+    desliz: i32,
+    ordenando: bool,
+    /// De la ventana por dentro.
+    ancho: i32,
     /// La que se ve, para poder moverla.
     suelta: Option<Foto>,
     /// Es un pase ya guardado; la postura se cambia en los ajustes.
@@ -255,11 +275,93 @@ impl Vista {
         let px = |v: i32| (v as f64 * self.escala) as i32;
         let sitio = (self.x, 0, px(w), px(h));
         volcar(dc, &self.pintar(), (w, h), sitio);
+        if !self.fotos.is_empty() {
+            self.pintar_tira(dc);
+        }
     }
 
     /// La foto del pase que se ve.
     fn actual(&self) -> &Path {
         &self.fotos[self.momento % self.fotos.len()]
+    }
+
+    fn px(&self, v: f64) -> i32 {
+        (v * self.escala) as i32
+    }
+
+    /// Si ese alto de la ventana cae en la tira.
+    fn es_tira(&self, y: i32) -> bool {
+        let arriba = self.px(self.foto.height() as f64);
+        !self.fotos.is_empty() && (arriba..arriba + self.px(TIRA)).contains(&y)
+    }
+
+    /// Qué puesto de la tira cae ahí; puede pasarse del final.
+    fn puesto(&self, x: i32) -> usize {
+        ((x - self.px(ORILLA) + self.desliz).max(0) / self.px(CELDA)) as usize
+    }
+
+    /// Corre la tira lo justo para que se vea la foto elegida.
+    fn a_la_vista(&mut self) {
+        let (celda, n, dentro) = (self.px(CELDA), self.fotos.len(), self.ancho - 2 * self.px(ORILLA));
+        let i = (self.momento % n) as i32 * celda;
+        self.desliz = self.desliz.min(n as i32 * celda - dentro).max(i + celda - dentro).max(0).min(i);
+    }
+
+    /// Lleva la foto elegida al puesto que haya ahí. True si cambia.
+    fn arrastrar(&mut self, x: i32) -> bool {
+        let (i, j) = (self.momento % self.fotos.len(), self.puesto(x).min(self.fotos.len() - 1));
+        if i != j {
+            let f = self.fotos.remove(i);
+            self.fotos.insert(j, f);
+            self.momento = j;
+            self.a_la_vista(); // en el borde, así va corriendo
+        }
+        i != j
+    }
+
+    fn pintar_tira(&self, dc: HDC) {
+        let mut tira = RgbImage::from_pixel(self.ancho as u32, self.px(TIRA) as u32, Rgb([28, 30, 36]));
+        let ((w, h), y) = ((self.px(MINI.0) as u32, self.px(MINI.1) as u32), self.px((TIRA - MINI.1) / 2.0) as i64);
+        let minis = self.minis.lock().unwrap();
+        for (i, f) in self.fotos.iter().enumerate() {
+            let x = (self.px(ORILLA) + i as i32 * self.px(CELDA) - self.desliz) as i64;
+            if x + w as i64 <= 0 || x >= self.ancho as i64 {
+                continue;
+            }
+            if i == self.momento % self.fotos.len() {
+                let g = self.px(3.0) as u32;
+                let [b, v, r, _] = ACENTO;
+                imageops::replace(&mut tira, &RgbImage::from_pixel(w + 2 * g, h + 2 * g, Rgb([r, v, b])), x - g as i64, y - g as i64);
+            }
+            match minis.get(f) {
+                Some(m) => imageops::replace(&mut tira, m, x, y),
+                None => imageops::replace(&mut tira, &RgbImage::from_pixel(w, h, Rgb([60, 64, 74])), x, y),
+            }
+        }
+        let bits: Vec<u8> = tira.pixels().flat_map(|p| [p[2], p[1], p[0], 0]).collect();
+        let (w, h) = (tira.width() as i32, tira.height() as i32);
+        volcar(dc, &bits, (w, h), (0, self.px(self.foto.height() as f64), w, h));
+    }
+
+    /// Cambia el orden: la foto que se ve pasa a la de al lado, si la hay.
+    fn mover_foto(&mut self, pasos: isize) {
+        let i = self.momento % self.fotos.len();
+        if let Some(j) = i.checked_add_signed(pasos).filter(|&j| j < self.fotos.len()) {
+            self.fotos.swap(i, j);
+            self.momento = j;
+        }
+    }
+
+    /// La saca del pase; el archivo no se toca. No se puede si no quedaría un pase: la última, o si solo queda un GIF.
+    fn quitar_foto(&mut self) {
+        let i = self.momento % self.fotos.len();
+        let mut quedan = self.fotos.clone();
+        quedan.remove(i);
+        if fotos(&juntar(&quedan)).is_some() {
+            self.fotos = quedan;
+            self.momento = i % self.fotos.len();
+            self.poner_foto();
+        }
     }
 
     /// Qué foto es, para el título de la ventana.
@@ -292,6 +394,7 @@ impl Vista {
 /// La foto como se verá, lo más grande que quepa.
 fn en_grande(foto: &Path, diseno: &Diseno) -> io::Result<Foto> {
     let ((mw, mh), tumbada) = (hueco(), diseno.giro % 2 == 0);
+    let mh = mh - TIRA as u32;
     let corto = if tumbada { (mw / 4).min(mh) } else { mw.min(mh / 4) };
     abrir_foto(foto, if tumbada { (corto * 4, corto) } else { (corto, corto * 4) })
 }
@@ -305,8 +408,31 @@ fn pasar(hwnd: HWND, cuantas: usize) {
     rotular(hwnd);
 }
 
+/// Hace en otro hilo las miniaturas que falten. Lo deja si se cierra la ventana.
+fn llenar_tira(hwnd: HWND) {
+    let Some((minis, fotos, tamano)) = con_vista(|v| (Arc::downgrade(&v.minis), v.fotos.clone(), (v.px(MINI.0) as u32, v.px(MINI.1) as u32))) else { return };
+    let ventana = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        for f in fotos {
+            let Some(m) = minis.upgrade() else { return };
+            let falta = !m.lock().unwrap().contains_key(&f);
+            if falta && let Ok(i) = miniatura(&f, tamano) {
+                m.lock().unwrap().insert(f, i);
+            }
+            let _ = unsafe { PostMessageW(Some(HWND(ventana as _)), OTRA_MINI, WPARAM(0), LPARAM(0)) };
+        }
+    });
+}
+
+/// Pone al día el título, la tira y el tiempo que falta para la siguiente.
 fn rotular(hwnd: HWND) {
-    if let Some((titulo, segundos)) = con_vista(|v| (v.cual(), v.diseno.segundos)) {
+    let datos = con_vista(|v| {
+        if !v.ordenando {
+            v.a_la_vista(); // al pulsar no: la foto se iría de debajo del ratón
+        }
+        (v.cual(), v.diseno.segundos)
+    });
+    if let Some((titulo, segundos)) = datos {
         unsafe {
             let _ = SetWindowTextW(hwnd, &HSTRING::from(titulo));
             SetTimer(Some(hwnd), PASAR, segundos * 1000, None);
@@ -331,6 +457,7 @@ fn soltar_lista(hwnd: HWND) {
 unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // en píxeles de la foto
     let raton = |v: &Vista| ((lp.0 as i16 as f64 - v.x as f64) / v.escala, (lp.0 >> 16) as i16 as f64 / v.escala);
+    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
     match msg {
         WM_PAINT => unsafe {
             let mut p = PAINTSTRUCT::default();
@@ -338,6 +465,25 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             con_vista(|v| v.dibujar(dc));
             let _ = EndPaint(hwnd, &p);
         },
+        OTRA_MINI => cambiar(hwnd, |_| ()),
+        WM_LBUTTONDOWN if con_vista(|v| v.es_tira(y)) == Some(true) => {
+            soltar_lista(hwnd);
+            if con_vista(|v| v.puesto(x) < v.fotos.len()) == Some(true) {
+                cambiar(hwnd, |v| {
+                    v.ordenando = true;
+                    v.momento = v.puesto(x);
+                    v.poner_foto();
+                });
+                rotular(hwnd);
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        WM_MOUSEMOVE if unsafe { GetCapture() } == hwnd && con_vista(|v| v.ordenando) == Some(true) => {
+            if con_vista(|v| v.arrastrar(x)) == Some(true) {
+                cambiar(hwnd, |_| ());
+                rotular(hwnd);
+            }
+        }
         WM_LBUTTONDOWN => {
             soltar_lista(hwnd);
             cambiar(hwnd, |v| {
@@ -377,6 +523,9 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_TIMER if unsafe { GetCapture() } != hwnd => pasar(hwnd, 1),
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
+            if con_vista(|v| std::mem::take(&mut v.ordenando)) == Some(true) {
+                cambiar(hwnd, Vista::a_la_vista);
+            }
         }
         WM_MOUSEWHEEL => {
             let pasos = (wp.0 >> 16) as i16 as f64 / 120.0;
@@ -384,6 +533,26 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_COMMAND => match (wp.0 & 0xffff) as i32 {
             ANTERIOR => pasar(hwnd, con_vista(|v| v.fotos.len() - 1).unwrap_or(0)),
+            ANADIR => {
+                let nuevas = crate::icono::escoger_fotos(hwnd);
+                if !nuevas.is_empty() {
+                    cambiar(hwnd, |v| {
+                        v.momento = v.fotos.len(); // la primera de las nuevas
+                        v.fotos.extend(nuevas);
+                        v.poner_foto();
+                    });
+                    rotular(hwnd);
+                    llenar_tira(hwnd);
+                }
+            }
+            id @ (ANTES | DESPUES | QUITAR) => {
+                cambiar(hwnd, |v| match id {
+                    ANTES => v.mover_foto(-1),
+                    DESPUES => v.mover_foto(1),
+                    _ => v.quitar_foto(),
+                });
+                rotular(hwnd);
+            }
             OTRO_MOMENTO if con_vista(|v| !v.fotos.is_empty()) == Some(true) => pasar(hwnd, 1),
             OTRO_MOMENTO => cambiar(hwnd, Vista::otro_momento),
             POSTURA if (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
@@ -486,8 +655,10 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
     let escala = vista.escala;
     let px = |v: f64| (v * escala) as i32;
     let (w, h) = (px(vista.foto.width() as f64), px(vista.foto.height() as f64));
-    let ancho = w.max(px(690.0));
+    let ancho = w.max(px(if vista.fotos.is_empty() { 690.0 } else { 930.0 }));
     vista.x = (ancho - w) / 2;
+    vista.ancho = ancho;
+    let base = if vista.fotos.is_empty() { h } else { h + px(TIRA) };
     let (segundos, editando) = (vista.diseno.segundos, vista.editando);
     let (son_fotos, recorta, giro, con_datos, visibles) = (!vista.fotos.is_empty(), vista.origen.is_some(), vista.diseno.giro, vista.con_datos, vista.diseno.visibles);
     VISTA.set(Some(vista));
@@ -504,46 +675,52 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
             ..Default::default()
         });
         let estilo = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let mut r = RECT { left: 0, top: 0, right: ancho, bottom: h + px(PIE) };
+        let mut r = RECT { left: 0, top: 0, right: ancho, bottom: base + px(PIE) };
         AdjustWindowRect(&mut r, estilo, false)?;
         let (vw, vh) = (r.right - r.left, r.bottom - r.top);
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - vw) / 2, (GetSystemMetrics(SM_CYSCREEN) - vh) / 2);
         let hwnd = CreateWindowExW(WS_EX_TOPMOST, clase, &HSTRING::from(titulo), estilo, x, (y - px(20.0)).max(0), vw, vh, None, None, Some(programa), None)?;
         let letra = CreateFontW(-px(14.0), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
         let hijo = |tipo, texto: &HSTRING, extra, id, x, y, w, h| hijo(hwnd, letra, tipo, texto, extra, id, (x, y, w, h));
-        let (m, alto, abajo) = (px(12.0), px(30.0), h + px(PIE - 42.0));
+        let (m, alto, abajo) = (px(12.0), px(30.0), base + px(PIE - 42.0));
         let ayuda = if son_fotos {
-            tr("Arrastra la foto para apoyarla en un lado; vale para todas. Arrastra los recuadros y estira sus bordes.", "Drag the photo to rest it on one side; it applies to all. Drag the boxes and stretch their edges.")
+            tr("Arrastra las miniaturas para ordenarlas, la foto grande para apoyar todas en un lado, y los recuadros para colocarlos.", "Drag the thumbnails to reorder them, the large photo to rest them all on one side, and the boxes to place them.")
         } else if recorta {
             tr("Arrastra la franja y los recuadros; estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the strip and the boxes; stretch their edges. They snap into line (Shift: free). Wheel: resize.")
         } else {
             tr("Arrastra los recuadros y estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the boxes and stretch their edges. They snap into line (Shift: free). Wheel: resize.")
         };
-        hijo(w!("STATIC"), &ayuda.into(), 0, -1, m, h + px(12.0), ancho - 2 * m, px(22.0))?;
+        hijo(w!("STATIC"), &ayuda.into(), 0, -1, m, base + px(12.0), ancho - 2 * m, px(22.0))?;
         if con_datos {
-            hijo(w!("STATIC"), &tr("Mostrar:", "Show:").into(), 0, -1, m, h + px(43.0), px(60.0), px(22.0))?;
+            hijo(w!("STATIC"), &tr("Mostrar:", "Show:").into(), 0, -1, m, base + px(43.0), px(60.0), px(22.0))?;
             for (i, nombre) in diseno::nombres().into_iter().enumerate() {
                 let x = m + px(66.0) + i as i32 * px(90.0);
-                let c = hijo(w!("BUTTON"), &nombre.into(), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, VER + i as i32, x, h + px(42.0), px(84.0), px(22.0))?;
+                let c = hijo(w!("BUTTON"), &nombre.into(), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, VER + i as i32, x, base + px(42.0), px(84.0), px(22.0))?;
                 SendMessageW(c, BM_SETCHECK, Some(WPARAM(visibles[i] as usize)), None);
             }
         }
         if son_fotos {
-            hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(352.0), h + px(43.0), px(76.0), px(22.0))?;
+            hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(352.0), base + px(43.0), px(76.0), px(22.0))?;
             // el alto incluye la lista desplegada
-            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, DURACION, m + px(430.0), h + px(40.0), px(120.0), px(220.0))?;
+            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, DURACION, m + px(430.0), base + px(40.0), px(120.0), px(220.0))?;
             for s in DURACIONES {
                 SendMessageW(lista, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(trf!("{s} segundos", "{s} seconds")).as_ptr() as isize)));
             }
             let cual = DURACIONES.iter().position(|&s| s >= segundos).unwrap_or(DURACIONES.len() - 1);
             SendMessageW(lista, CB_SETCURSEL, Some(WPARAM(cual)), None);
+            let acciones = [(ANTES, 568.0, 110.0, tr("◀ Poner antes", "◀ Move earlier")), (DESPUES, 684.0, 124.0, tr("Poner después ▶", "Move later ▶")), (QUITAR, 814.0, 90.0, tr("Quitar", "Remove"))];
+            for (id, x, w, texto) in acciones {
+                hijo(w!("BUTTON"), &texto.into(), WS_TABSTOP.0, id, m + px(x), base + px(39.0), px(w), px(28.0))?;
+            }
         }
         let (boton, principal) = (WS_TABSTOP.0, WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32);
         if recorta {
             if son_fotos {
                 hijo(w!("BUTTON"), &"◀".into(), boton, ANTERIOR, m, abajo, px(66.0), alto)?;
                 hijo(w!("BUTTON"), &"▶".into(), boton, OTRO_MOMENTO, m + px(74.0), abajo, px(66.0), alto)?;
+                hijo(w!("BUTTON"), &tr("Añadir fotos…", "Add photos…").into(), boton, ANADIR, m + px(418.0), abajo, px(120.0), alto)?;
                 rotular(hwnd);
+                llenar_tira(hwnd);
             } else {
                 hijo(w!("BUTTON"), &tr("Ver otro momento", "Another frame").into(), boton, OTRO_MOMENTO, m, abajo, px(140.0), alto)?;
             }
@@ -581,7 +758,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
 
 fn nueva(foto: RgbImage, diseno: Diseno, con_datos: bool) -> Vista {
     Vista {
-        origen: None, fotos: Vec::new(), suelta: None, editando: false, segundos: 0.0, momento: 0, foto, x: 0, escala: escala_windows(), con_datos, corte: 0.5, diseno,
+        origen: None, fotos: Vec::new(), minis: Default::default(), desliz: 0, ordenando: false, ancho: 0, suelta: None, editando: false, segundos: 0.0, momento: 0, foto, x: 0, escala: escala_windows(), con_datos, corte: 0.5, diseno,
         dibujos: [None, None, None], agarre: Agarre::Franja, elegida: None, raton: (0.0, 0.0), inicio: None, aceptado: false, otra_forma: false,
     }
 }
@@ -614,7 +791,10 @@ pub fn elegir(con_datos: bool, diseno: Diseno, viejo: Option<String>) -> io::Res
         let suelta = en_grande(v.actual(), &v.diseno)?;
         elegida = abrir(titulo, Vista { foto: suelta.en(v.diseno.lado), suelta: Some(suelta), otra_forma: false, ..v })?;
     }
-    Ok(elegida.map(|v| {
+    Ok(elegida.map(|mut v| {
+        if !v.fotos.is_empty() {
+            v.diseno.origen = juntar(&v.fotos); // puede faltar alguna, o ir en otro orden
+        }
         let (x, y, w, h) = v.franja();
         Eleccion { corte: v.corte, vista: imageops::crop_imm(&v.foto, x, y, w, h).to_image(), diseno: v.diseno, viejo }
     }))
@@ -647,8 +827,41 @@ mod tests {
     }
 
     #[test]
+    fn ordenar_y_quitar() {
+        let mut v = Vista { fotos: ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec(), momento: 4, ..nueva(RgbImage::new(4, 1), Diseno::nuevo(0), true) };
+        v.mover_foto(-1);
+        assert_eq!((juntar(&v.fotos), v.actual()), ("b.jpg|a.jpg|c.jpg".into(), Path::new("b.jpg")));
+        v.mover_foto(-1); // ya es la primera
+        v.quitar_foto();
+        assert_eq!((juntar(&v.fotos), v.actual()), ("a.jpg|c.jpg".into(), Path::new("a.jpg")));
+        v.mover_foto(1);
+        v.quitar_foto(); // la última: se ve la primera
+        assert_eq!((juntar(&v.fotos), v.actual()), ("c.jpg".into(), Path::new("c.jpg")));
+        v.quitar_foto();
+        assert_eq!(v.fotos.len(), 1);
+        v.fotos.push("d.gif".into());
+        v.quitar_foto(); // un GIF solo sería un vídeo
+        assert_eq!(v.fotos.len(), 2);
+    }
+
+    #[test]
+    fn arrastrar_en_la_tira() {
+        let fotos = (0..20).map(|n| PathBuf::from(format!("{n}.jpg"))).collect();
+        let mut v = Vista { fotos, escala: 1.0, ancho: 440, ..nueva(RgbImage::new(400, 100), Diseno::nuevo(0), true) }; // caben cuatro
+        assert!(v.es_tira(100) && v.es_tira(183) && !v.es_tira(99) && !v.es_tira(184));
+        assert!(!v.arrastrar(20) && v.arrastrar(230)); // la primera, al tercer puesto
+        assert_eq!((juntar(&v.fotos[..4]), v.momento, v.desliz), ("1.jpg|2.jpg|0.jpg|3.jpg".into(), 2, 0));
+        (0..50).for_each(|_| _ = v.arrastrar(439)); // en el borde va corriendo hasta el final
+        assert_eq!((v.fotos.last(), v.momento), (Some(&PathBuf::from("0.jpg")), 19));
+        assert_eq!(v.desliz, 20 * 104 - 416);
+        v.momento = 0;
+        v.a_la_vista();
+        assert_eq!((v.desliz, v.fotos.len()), (0, 20));
+    }
+
+    #[test]
     fn apoyar_la_foto() {
-        let archivo = std::env::temp_dir().join("turzx-apoyar.png");
+        let archivo = std::env::temp_dir().join(format!("turzx-apoyar-{}.png", std::process::id()));
         RgbImage::new(100, 100).save(&archivo).unwrap();
         let suelta = abrir_foto(&archivo, (960, 240)).unwrap(); // sobran 720, a mitad de tamaño
         let mut v = Vista { suelta: Some(suelta), ..nueva(RgbImage::new(960, 240), Diseno::nuevo(0), true) };
