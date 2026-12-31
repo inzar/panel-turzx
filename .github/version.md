@@ -2,7 +2,13 @@
 
 Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL-3.0-or-later), sin garantía.
 
-**Novedades:** se pueden borrar todos los vídeos de la pantalla de una vez, desde *Vídeo → Borrar vídeo → Borrar todos*.
+**Novedades:**
+
+- *Datos del PC*: eliges cuáles se ven. Nuevos: frecuencia y consumo de CPU y gráfica, ventilador y memoria de la gráfica, discos, internet y volumen.
+- *Brillo*: cuánto brilla la pantalla, y a qué horas se apaga sola.
+- *Vídeo → Borrar vídeo → Borrar todos*.
+
+Los datos de la gráfica son solo para AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
 
 **Para qué pantalla es:** solo la de 8,8" (1920x480). Está probado con una única pantalla, `chs_88inch.dev1_rom1.90`. No tenemos otros modelos, así que no podemos probarlos: los de otros tamaños no están soportados, y una de 8,8" con otra versión interna podría fallar.
 
@@ -20,7 +26,13 @@ Para añadir vídeos hace falta ffmpeg. En una ventana de Terminal: `winget inst
 
 Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-or-later), with no warranty.
 
-**What is new:** all the videos on the screen can be deleted at once, from *Video → Delete video → Delete all*.
+**What is new:**
+
+- *PC stats*: choose which ones are shown. New: CPU and GPU clock and power, GPU fan and memory, disks, network and volume.
+- *Brightness*: how bright the screen is, and the hours when it turns itself off.
+- *Video → Delete video → Delete all*.
+
+GPU stats are for AMD only. CPU stats other than usage need LibreHardwareMonitor and have been tested with a Ryzen.
 
 **Which screen it is for:** only the 8.8" one (1920x480). It has been tested with a single unit, `chs_88inch.dev1_rom1.90`. We do not have any other models, so we cannot test them: other sizes are not supported, and an 8.8" screen with a different firmware version might fail.
 

@@ -10,15 +10,18 @@
 // Sin consola: no se ve ventana, y un Ctrl+C no corta un envío a medias (atasca la pantalla)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod brillo;
 mod datos;
 mod diseno;
 mod icono;
+mod medidas;
 mod recorte;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, point};
-use datos::{Cpu, Musica, Radeon, que_suena, ram, temp_cpu};
+use datos::{Musica, que_suena};
 use diseno::{Diseno, MUSICA, Reproductor};
 use icono::Pedido;
+use medidas::{Dato, Lector};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios};
@@ -227,9 +230,6 @@ fn barra(img: &mut RgbImage, x0: i32, x1: i32, y: i32, alto: i32, parte: f64, co
     }
 }
 
-/// Nombre, valor, unidad y límite a partir del cual la barra avisa.
-type Dato = (&'static str, Option<f64>, &'static str, f64);
-
 /// "miércoles, 30 de diciembre" o "Wednesday, December 30".
 fn fecha(ahora: &SYSTEMTIME) -> String {
     let dias = tr(
@@ -242,11 +242,6 @@ fn fecha(ahora: &SYSTEMTIME) -> String {
     );
     let (dia, mes, n) = (dias[ahora.wDayOfWeek as usize], meses[ahora.wMonth as usize - 1], ahora.wDay);
     trf!("{dia}, {n} de {mes}", "{dia}, {mes} {n}")
-}
-
-/// Los nombres de los datos del PC, en su orden.
-fn nombres_datos() -> [&'static str; 5] {
-    tr(["CPU", "TEMP CPU", "GPU", "TEMP GPU", "RAM"], ["CPU", "CPU TEMP", "GPU", "GPU TEMP", "RAM"])
 }
 
 /// La hora, los datos del PC o la música, en el orden de diseno::nombres() y con las letras ya a esa escala.
@@ -271,16 +266,16 @@ fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], m
         return img;
     }
     let (columnas, _) = diseno::columnas(w, h);
-    let (cw, ch) = (w as f32 / columnas as f32, h as f32 / 5usize.div_ceil(columnas) as f32);
-    for (n, (nombre, valor, unidad, limite)) in datos.iter().enumerate() {
+    let (cw, ch) = (w as f32 / columnas as f32, h as f32 / medidas::hueco().0.div_ceil(columnas) as f32);
+    for (n, d) in datos.iter().enumerate() {
         let (x0, x1) = ((n % columnas) as f32 * cw + e(20.0), (n % columnas + 1) as f32 * cw - e(20.0));
         let y = (n / columnas) as f32 * ch + (ch - e(84.0)) / 2.0;
-        let texto = valor.map_or("—".to_string(), |v| format!("{v:.0} {unidad}"));
-        let v = valor.unwrap_or(0.0);
-        escribir(i, (x0, 0.0), (y + e(52.0), Y::Base), nombre, SUAVE, &l.peq);
-        escribir(i, (x1, 1.0), (y + e(52.0), Y::Base), &texto, TEXTO, &l.num);
-        let color = if v >= *limite { ALERTA } else { ACENTO };
-        barra(i, x0 as i32, x1 as i32, (y + e(66.0)) as i32, e(12.0).max(3.0) as i32, v / 100.0, color);
+        escribir(i, (x0, 0.0), (y + e(52.0), Y::Base), &d.nombre, SUAVE, &l.peq);
+        escribir(i, (x1, 1.0), (y + e(52.0), Y::Base), &d.texto, TEXTO, &l.num);
+        let color = if d.alerta { ALERTA } else { ACENTO };
+        if let Some(parte) = d.parte {
+            barra(i, x0 as i32, x1 as i32, (y + e(66.0)) as i32, e(12.0).max(3.0) as i32, parte, color);
+        }
     }
     img
 }
@@ -355,7 +350,7 @@ impl Capa {
 fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
     let mut img = capa.derecha(ahora, datos, None); // en el panel la música tiene su propio sitio
     let i = &mut img;
-    let l = &capa.letras[1]; // los datos del panel van a escala 1, igual que la música
+    let l = &capa.letras[0]; // la hora del panel va a escala 1, igual que la música
     // esquinas de la carátula y del texto, y centro del hueco entre la hora y los datos
     let (caratula, texto, centro) = if capa.diseno.giro % 2 == 0 {
         ((570.0, 70.0, 340.0), (940.0, 70.0), (970.0, 240.0))
@@ -491,10 +486,11 @@ fn main() -> Res<()> {
 
 /// Muestra el panel, o el vídeo que se pida, hasta que se pide salir.
 fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) -> Res<()> {
+    medidas::VISTOS.store(diseno::leer_vistos(), Relaxed);
+    brillo::cargar();
     let (mut capa, gestor) = (Capa::new(diseno::leer(diseno::PANEL))?, Sesiones::RequestAsync()?.join()?);
-    let (gpu, mut cpu) = (Radeon::new(), Cpu::default());
-    cpu.leer();
-    sleep(Duration::from_millis(200)); // la CPU se mide entre dos lecturas
+    let mut lector = Lector::new();
+    sleep(Duration::from_millis(200)); // hay datos que se miden entre dos lecturas
 
     let (inicio, mut lectura) = (Instant::now(), None::<Instant>);
     let (mut musica, mut datos, mut pantalla, mut enviados) = (None, Vec::new(), None, 0);
@@ -515,6 +511,19 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                 Pedido::Girar => {
                     capa = Capa::new(diseno::leer(diseno::PANEL))?;
                     continue; // con un vídeo puesto se verá al volver al panel
+                }
+                Pedido::Medida(id) => {
+                    let vistos = medidas::VISTOS.fetch_xor(1 << id, Relaxed) ^ 1 << id;
+                    if let Err(e) = diseno::guardar_vistos(vistos) {
+                        icono::avisar(&e.to_string());
+                    }
+                    capa = Capa::new(diseno::leer(diseno::PANEL))?; // con otra cantidad cambia el tamaño de las letras
+                    if let Some(v) = &mut video {
+                        v.capa = Capa::new(diseno::leer(&v.ruta))?;
+                        v.encima = None;
+                    }
+                    lectura = None;
+                    continue;
                 }
                 Pedido::Datos => {
                     icono::DATOS.fetch_xor(true, Relaxed);
@@ -556,19 +565,17 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
             pantalla = None; // al conectar de nuevo, la pantalla para lo que tuviera puesto
             lectura = None;
         }
+        if let Some(p) = &mut pantalla {
+            // shortcut: de noche se sigue mandando todo con la luz apagada; parar si importa el consumo
+            if let Err(e) = p.brillo(brillo::actual().a_las(unsafe { GetLocalTime() }.wHour)) {
+                esperar(&mut pantalla, e);
+            }
+        }
         if lectura.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             lectura = Some(Instant::now());
             let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA]);
             musica = if se_ve { que_suena(&gestor).ok() } else { None };
-            let (uso, temp) = gpu.as_ref().map_or((None, None), Radeon::leer);
-            let [n_cpu, n_temp_cpu, n_gpu, n_temp_gpu, n_ram] = nombres_datos();
-            datos = vec![
-                (n_cpu, cpu.leer(), "%", 90.0),
-                (n_temp_cpu, temp_cpu(), "°C", 85.0),
-                (n_gpu, uso, "%", 101.0),
-                (n_temp_gpu, temp, "°C", 85.0),
-                (n_ram, ram(), "%", 90.0),
-            ];
+            datos = lector.leer();
         }
         if let Some(v) = &mut video {
             match v.vigilar(&mut pantalla, icono::DATOS.load(Relaxed).then_some(&datos), musica.as_ref()) {
@@ -585,7 +592,6 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         let actual = dibujar(&unsafe { GetLocalTime() }, musica.as_ref(), &datos, &capa);
         if let Some(ruta) = imagen {
             actual.save(ruta)?;
-            println!("{datos:?}");
             return Ok(());
         }
         match enviar(&mut pantalla, &anterior, &actual) {
@@ -608,11 +614,12 @@ mod tests {
         let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
         let l = Letras::new(1.0).unwrap();
         assert!(ancho(&fecha(&ahora), &l.fecha) < 530.0); // la fecha más larga cabe
+        let datos = medidas::ejemplo();
         for giro in 0..4 {
             let capa = Capa::new(Diseno::nuevo(giro)).unwrap();
             let titulo = "palabra ".repeat(40);
             let m = Musica { artista: titulo.clone(), titulo, caratula: None, suena: false, pos: 50.0, total: 100.0, leido: 0 };
-            let img = capa.dibujar(&ahora, &[("CPU", Some(50.0), "%", 90.0)], Some(&m));
+            let img = capa.dibujar(&ahora, &datos, Some(&m));
             assert_eq!(img.dimensions(), (ANCHO, ALTO));
             // todo lo dibujado cae dentro de los recuadros, y en los tres hay algo
             let encima = capa.diseno.encima(true);
@@ -626,7 +633,7 @@ mod tests {
             let (a, b, c, d) = encima.opaca;
             assert!((a..c).all(|x| (b..d).all(|y| *img.get_pixel(x, y) == CARRIL)), "giro {giro}");
             // en el panel, la música no pisa la hora ni los datos
-            let panel = dibujar(&ahora, Some(&m), &[("CPU", Some(50.0), "%", 90.0)], &capa);
+            let panel = dibujar(&ahora, Some(&m), &datos, &capa);
             assert_eq!(panel.dimensions(), (ANCHO, ALTO));
             for (a, b, c, d) in capa.diseno.encima(false).zonas {
                 assert!((a..c).all(|x| (b..d).all(|y| panel.get_pixel(x, y) == img.get_pixel(x, y))), "giro {giro}");
@@ -638,7 +645,7 @@ mod tests {
     #[test]
     fn cajas_de_cualquier_forma() {
         let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
-        let datos = [("TEMP CPU", Some(100.0), "°C", 90.0); 5];
+        let datos = medidas::ejemplo();
         let titulo = "palabra ".repeat(40);
         let m = Musica { artista: titulo.clone(), titulo, caratula: None, suena: false, pos: 50.0, total: 100.0, leido: 0 };
         for w in [160.0, 300.0, 480.0, 900.0, 1920.0] {

@@ -21,7 +21,8 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 
 ## What it does
 
-- **Panel:** time and date, current song with cover art, CPU and GPU usage and temperature, and RAM. Horizontal or vertical.
+- **Panel:** time and date, current song with cover art, and the PC stats you choose: usage, temperature,
+  clock and power of CPU and GPU, memory, disks, network and volume. Horizontal or vertical.
 - **Background videos:** converts them, uploads them to the screen (or its SD card) and plays them in a loop.
 - **Editor:** choose which strip of the video is shown, and move, stretch or hide the clock, the PC stats and the music.
 - **Tray icon:** everything is controlled from there. There is no main window.
@@ -37,8 +38,8 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 | 8.8" TURZX USB screen | **Only tested with `chs_88inch.dev1_rom1.90`**; other models may not work | Yes |
 | [Rust](https://rustup.rs) and the Visual Studio C++ build tools | Building the program yourself | Not if you download it |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Adding videos | Only for videos |
-| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature (Ryzen). Run it as administrator with its web server on port 8085 | No |
-| AMD graphics card with its driver | GPU usage and temperature | No |
+| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature, clock and power (Ryzen). Run it as administrator with its web server on port 8085 | No |
+| AMD graphics card with its driver | GPU stats | No |
 | microSD card in the screen | Storing more videos: without it there is room for about 68 MB | No |
 
 If something optional is missing, everything else still works and that value is shown as "—".
@@ -68,6 +69,8 @@ Click the icon next to the clock:
 
 - **Panel:** back to the panel.
 - **Video:** choose, add, edit the boxes or delete, one or all.
+- **PC stats:** which ones are shown, on the panel and over the videos.
+- **Brightness:** how bright it is, and the hours when it turns itself off.
 - **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped
   instantly, using the same file; switching it between horizontal and vertical needs another one, because a different
   part of the picture is shown.

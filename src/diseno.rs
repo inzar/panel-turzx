@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dónde van la hora, los datos y la música sobre cada vídeo, cuáles se ven, y cómo está puesta la pantalla. Se guarda en el PC.
+use crate::medidas;
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, Encima, Zona};
 use serde_json::{Map, Value, json};
@@ -17,6 +18,8 @@ pub fn nombres() -> [&'static str; 3] {
 pub const MUSICA: usize = 2;
 /// Con este nombre se guarda la postura del panel; los vídeos acaban en .mp4.
 pub const PANEL: &str = "panel";
+/// Y con este, los datos que se ven.
+const VISTOS: &str = "datos";
 pub fn giros() -> [&'static str; 4] {
     tr(
         ["horizontal", "vertical", "horizontal al revés", "vertical al revés"],
@@ -35,10 +38,11 @@ pub struct Caja {
     pub h: f64,
 }
 
-/// Columnas en que se reparten los cinco datos, y escala de las letras: lo que las deje más grandes.
+/// Columnas en que se reparten los datos que se ven, y escala de las letras: lo que las deje más grandes.
 pub fn columnas(w: f64, h: f64) -> (usize, f64) {
-    let escala = |c: usize| (w / (300.0 * c as f64)).min(h / (84.0 * 5usize.div_ceil(c) as f64));
-    (1..=5).map(|c| (c, escala(c))).fold((1, 0.0), |a, b| if b.1 > a.1 { b } else { a })
+    let (n, ancho) = medidas::hueco();
+    let escala = |c: usize| (w / (ancho * c as f64)).min(h / (84.0 * n.div_ceil(c) as f64));
+    (1..=n).map(|c| (c, escala(c))).fold((1, 0.0), |a, b| if b.1 > a.1 { b } else { a })
 }
 
 /// Si la fecha va al lado de la hora en vez de debajo, y escala de las letras.
@@ -195,7 +199,7 @@ fn carpeta() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("panel-turzx")
 }
 
-fn todos() -> Map<String, Value> {
+pub fn todos() -> Map<String, Value> {
     let texto = std::fs::read(carpeta().join("disenos.json")).unwrap_or_default();
     serde_json::from_slice(&texto).unwrap_or_default()
 }
@@ -236,11 +240,24 @@ pub fn version(videos: &[String], ruta: &str, giro: u8) -> Option<String> {
 
 /// None para olvidarlo.
 pub fn guardar(ruta: &str, diseno: Option<&Diseno>) -> io::Result<()> {
+    apuntar(nombre(ruta), diseno.map(Diseno::a_json))
+}
+
+/// Los datos que se ven, un bit cada uno.
+pub fn leer_vistos() -> u64 {
+    todos().get(VISTOS).and_then(Value::as_u64).unwrap_or(medidas::DE_SERIE)
+}
+
+pub fn guardar_vistos(vistos: u64) -> io::Result<()> {
+    apuntar(VISTOS, Some(vistos.into()))
+}
+
+pub fn apuntar(clave: &str, valor: Option<Value>) -> io::Result<()> {
     let _turno = ARCHIVO.lock().unwrap();
     let mut t = todos();
-    match diseno {
-        Some(d) => t.insert(nombre(ruta).into(), d.a_json()),
-        None => t.remove(nombre(ruta)),
+    match valor {
+        Some(v) => t.insert(clave.into(), v),
+        None => t.remove(clave),
     };
     let (final_, nuevo) = (carpeta().join("disenos.json"), carpeta().join("disenos.json.nuevo"));
     std::fs::create_dir_all(carpeta())?;

@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Los datos del PC que se pueden enseñar, cuáles se han elegido y sus lecturas.
+use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, iniciar_com, ram, volumen};
+use panel_turzx::idioma::{espanol, tr};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+// El número de cada dato es su bit en lo que se guarda en el PC: no cambiar los que ya hay.
+const CPU: u32 = 0;
+const CPU_TEMP: u32 = 1;
+const CPU_GHZ: u32 = 2;
+const CPU_W: u32 = 3;
+const GPU: u32 = 4;
+const GPU_TEMP: u32 = 5;
+const GPU_GHZ: u32 = 6;
+const GPU_W: u32 = 7;
+const GPU_VENT: u32 = 8;
+const VRAM: u32 = 9;
+const RAM: u32 = 10;
+const BAJADA: u32 = 11;
+const SUBIDA: u32 = 12;
+const VOLUMEN: u32 = 13;
+/// Más la letra: C: es 34.
+const DISCOS: u32 = 32;
+
+pub const DE_SERIE: u64 = 1 << CPU | 1 << CPU_TEMP | 1 << GPU | 1 << GPU_TEMP | 1 << RAM;
+/// Lo cambia solo el hilo del panel.
+pub static VISTOS: AtomicU64 = AtomicU64::new(DE_SERIE);
+
+pub struct Dato {
+    pub nombre: String,
+    pub texto: String,
+    /// Lo llena que va la barra, de 0 a 1. Sin barra si no hay un máximo con que comparar.
+    pub parte: Option<f64>,
+    pub alerta: bool,
+}
+
+/// Todos los que hay en este PC, en el orden en que se ven.
+pub fn catalogo() -> &'static [u32] {
+    static TODOS: OnceLock<Vec<u32>> = OnceLock::new();
+    TODOS.get_or_init(|| {
+        let mut t = vec![CPU, CPU_TEMP, CPU_GHZ, CPU_W, GPU, GPU_TEMP, GPU_GHZ, GPU_W, GPU_VENT, VRAM, RAM];
+        // shortcut: un disco que se conecte después no sale hasta reiniciar el programa
+        t.extend(discos().map(|d| DISCOS + d));
+        t.extend([BAJADA, SUBIDA, VOLUMEN]);
+        t
+    })
+}
+
+pub fn visto(id: u32) -> bool {
+    VISTOS.load(Relaxed) >> id & 1 == 1
+}
+
+fn vistos() -> impl Iterator<Item = u32> {
+    catalogo().iter().copied().filter(|&id| visto(id))
+}
+
+/// Cuántos se ven y el ancho que necesita cada uno a escala 1.
+pub fn hueco() -> (usize, f64) {
+    (vistos().count().max(1), if visto(BAJADA) || visto(SUBIDA) { 370.0 } else { 312.0 })
+}
+
+fn letra(id: u32) -> char {
+    (b'A' + (id - DISCOS) as u8) as char
+}
+
+/// Para el menú.
+pub fn etiqueta(id: u32) -> String {
+    match id {
+        CPU => tr("CPU: uso", "CPU: usage"),
+        CPU_TEMP => tr("CPU: temperatura", "CPU: temperature"),
+        CPU_GHZ => tr("CPU: frecuencia", "CPU: clock"),
+        CPU_W => tr("CPU: consumo", "CPU: power"),
+        GPU => tr("Gráfica: uso", "GPU: usage"),
+        GPU_TEMP => tr("Gráfica: temperatura", "GPU: temperature"),
+        GPU_GHZ => tr("Gráfica: frecuencia", "GPU: clock"),
+        GPU_W => tr("Gráfica: consumo", "GPU: power"),
+        GPU_VENT => tr("Gráfica: ventilador", "GPU: fan"),
+        VRAM => tr("Gráfica: memoria", "GPU: memory"),
+        RAM => tr("Memoria RAM", "RAM"),
+        BAJADA => tr("Internet: bajada", "Network: download"),
+        SUBIDA => tr("Internet: subida", "Network: upload"),
+        VOLUMEN => tr("Volumen", "Volume"),
+        _ => return format!("{} {}:", tr("Disco", "Disk"), letra(id)),
+    }
+    .into()
+}
+
+/// Por debajo de 1 GHz, en MHz: la gráfica en reposo baja a unos 20.
+fn hercios(ghz: f64) -> String {
+    if ghz < 0.9995 { format!("{:.0} MHz", ghz * 1e3) } else { decimal(ghz, "GHz") }
+}
+
+fn decimal(v: f64, unidad: &str) -> String {
+    let t = format!("{v:.1} {unidad}");
+    if espanol() { t.replace('.', ",") } else { t }
+}
+
+fn dato(id: u32, valor: Option<f64>) -> Dato {
+    // nombre, unidad, máximo de la barra y valor desde el que avisa
+    let nunca = f64::INFINITY;
+    let (nombre, unidad, maximo, limite) = match id {
+        CPU => ("CPU", "%", 100.0, 90.0),
+        CPU_TEMP => (tr("TEMP CPU", "CPU TEMP"), "°C", 100.0, 85.0),
+        CPU_GHZ => ("CPU", "GHz", 6.0, nunca),
+        CPU_W => ("CPU", "W", 200.0, nunca),
+        GPU => ("GPU", "%", 100.0, nunca),
+        GPU_TEMP => (tr("TEMP GPU", "GPU TEMP"), "°C", 100.0, 85.0),
+        GPU_GHZ => ("GPU", "GHz", 3.5, nunca),
+        GPU_W => ("GPU", "W", 400.0, nunca),
+        GPU_VENT => (tr("VENT. GPU", "GPU FAN"), "%", 100.0, nunca),
+        VRAM => ("VRAM", "%", 100.0, 95.0),
+        RAM => ("RAM", "%", 100.0, 90.0),
+        BAJADA => (tr("BAJADA", "DOWN"), "B/s", nunca, nunca),
+        SUBIDA => (tr("SUBIDA", "UP"), "B/s", nunca, nunca),
+        VOLUMEN => (tr("VOLUMEN", "VOLUME"), "%", 100.0, nunca),
+        _ => (tr("DISCO", "DISK"), "%", 100.0, 90.0),
+    };
+    let texto = match (valor, unidad) {
+        (None, _) => "—".into(),
+        (Some(v), "GHz") => hercios(v),
+        (Some(v), "B/s") if v < 999_500.0 => format!("{:.0} KB/s", v / 1e3),
+        (Some(v), "B/s") if v < 99_950_000.0 => decimal(v / 1e6, "MB/s"),
+        (Some(v), "B/s") => format!("{:.0} MB/s", v / 1e6),
+        (Some(v), _) => format!("{v:.0} {unidad}"),
+    };
+    let v = valor.unwrap_or(0.0);
+    Dato {
+        nombre: if id >= DISCOS { format!("{nombre} {}:", letra(id)) } else { nombre.into() },
+        texto,
+        parte: maximo.is_finite().then_some(v / maximo),
+        alerta: v >= limite,
+    }
+}
+
+/// Valores inventados de los que se ven, para el editor.
+pub fn ejemplo() -> Vec<Dato> {
+    vistos()
+        .map(|id| {
+            let v = match id {
+                CPU => 23.0,
+                CPU_TEMP => 61.0,
+                CPU_GHZ => 4.8,
+                CPU_W => 65.0,
+                GPU_TEMP => 52.0,
+                GPU_GHZ => 2.4,
+                GPU_W => 180.0,
+                RAM => 63.0,
+                BAJADA => 12.4e6,
+                SUBIDA => 850e3,
+                _ => 48.0,
+            };
+            dato(id, Some(v))
+        })
+        .collect()
+}
+
+pub struct Lector {
+    cpu: Cpu,
+    red: Red,
+    gpu: Option<Radeon>,
+}
+
+impl Lector {
+    pub fn new() -> Self {
+        iniciar_com();
+        let mut l = Lector { cpu: Cpu::default(), red: Red::default(), gpu: Radeon::new() };
+        l.cpu.leer(); // la CPU y la red se miden entre dos lecturas
+        l.red.leer();
+        l
+    }
+
+    /// Los que se ven. Solo consulta lo que hace falta.
+    pub fn leer(&mut self) -> Vec<Dato> {
+        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W].iter().any(|&id| visto(id)).then(Sensores::leer).flatten();
+        let sensor = |tipo: &str, nombre: &str| sensores.as_ref()?.valor(tipo, nombre);
+        let gpu = self.gpu.as_ref().map(Radeon::leer).unwrap_or_default();
+        let (uso, red) = (self.cpu.leer(), self.red.leer());
+        vistos()
+            .map(|id| {
+                let v = match id {
+                    CPU => uso,
+                    CPU_TEMP => sensor("temperature", "Core (Tctl/Tdie)"),
+                    CPU_GHZ => sensor("clock", "Cores (Average)").map(|v| v / 1e3),
+                    CPU_W => sensor("power", "Package"),
+                    GPU => gpu.uso,
+                    GPU_TEMP => gpu.temp,
+                    GPU_GHZ => gpu.mhz.map(|v| v / 1e3),
+                    GPU_W => gpu.vatios,
+                    GPU_VENT => gpu.ventilador,
+                    VRAM => self.gpu.as_ref().and_then(Radeon::memoria),
+                    RAM => ram(),
+                    BAJADA => red.map(|r| r.0),
+                    SUBIDA => red.map(|r| r.1),
+                    VOLUMEN => volumen().ok(),
+                    _ => disco(letra(id)),
+                };
+                dato(id, v)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Letras, ancho};
+
+    #[test]
+    fn el_nombre_no_pisa_el_valor() {
+        let l = Letras::new(1.0).unwrap();
+        for id in (CPU..=VOLUMEN).chain([DISCOS + 22]) {
+            let peores: &[f64] = match id {
+                CPU_GHZ | GPU_GHZ => &[5.7, 0.888],
+                CPU_W | GPU_W => &[450.0],
+                BAJADA | SUBIDA => &[0.0, 999_499.0, 999_500.0, 88_888_888.0, 888e6],
+                _ => &[100.0],
+            };
+            let hueco = if [BAJADA, SUBIDA].contains(&id) { 370.0 } else { 312.0 } - 40.0;
+            for v in peores {
+                let d = dato(id, Some(*v));
+                let (a, b) = (ancho(&d.nombre, &l.peq), ancho(&d.texto, &l.num));
+                assert!(a + b + 8.0 <= hueco, "{} {}: {a} + {b}", d.nombre, d.texto);
+            }
+        }
+        assert_eq!(dato(BAJADA, Some(999_500.0)).texto, decimal(1.0, "MB/s"));
+        assert!(dato(DISCOS + 2, Some(91.0)).alerta && !dato(GPU, Some(100.0)).alerta);
+        assert_eq!(dato(DISCOS + 2, None).nombre.chars().last(), Some(':'));
+    }
+
+    /// Lo que se lee en este PC: cargo test lecturas -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn lecturas() {
+        VISTOS.store(u64::MAX, Relaxed);
+        let mut l = Lector::new();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let t = std::time::Instant::now();
+        let d = l.leer();
+        println!("en {:?}", t.elapsed());
+        d.iter().for_each(|d| println!("{:12} {:12} {:?} {}", d.nombre, d.texto, d.parte, d.alerta));
+    }
+}

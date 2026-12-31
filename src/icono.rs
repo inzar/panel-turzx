@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Icono junto al reloj de Windows, con un menú para elegir qué sale en la pantalla.
 use crate::diseno::{self, Diseno};
-use crate::recorte;
+use crate::brillo::{self, Brillo, NIVELES};
+use crate::{medidas, recorte};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
 use panel_turzx::video::{convertir, nombre_seguro};
@@ -26,6 +27,8 @@ pub enum Pedido {
     Girar,
     /// Poner o quitar la información sobre el vídeo.
     Datos,
+    /// Poner o quitar uno de los datos del PC.
+    Medida(u32),
     /// Ruta en la pantalla.
     Borrar(String),
     /// Se ha cambiado dónde van la información de este vídeo.
@@ -63,9 +66,14 @@ const CON_DATOS: usize = 4;
 const PARAR: usize = 5;
 const BORRAR_TODOS: usize = 6;
 const GIRO: usize = 10;
+const NIVEL: usize = 20;
+const APAGAR: usize = 30;
+const DESDE: usize = 40;
+const HASTA: usize = 70;
 const PRIMERO: usize = 100;
 const BORRAR: usize = 10_000;
 const EDITAR: usize = 20_000;
+const MEDIDA: usize = 30_000;
 
 /// Una pantalla ancha con tres barras.
 fn dibujo() -> Result<HICON> {
@@ -293,6 +301,13 @@ fn girar(hwnd: HWND, giro: u8) {
     }
 }
 
+/// El hilo del panel lo manda a la pantalla enseguida.
+fn iluminar(b: Brillo) {
+    if let Err(e) = brillo::cambiar(b) {
+        avisar(&e.to_string());
+    }
+}
+
 /// Nombre para el menú, con & doble porque uno solo subraya la letra siguiente.
 fn etiqueta(ruta: &str) -> String {
     ruta.rsplit('/').next().unwrap_or(ruta).trim_end_matches(".mp4").replace('&', "&&")
@@ -351,6 +366,25 @@ fn menu(hwnd: HWND) -> Result<()> {
             AppendMenuW(posturas, marca(i == giro), GIRO + i, &HSTRING::from(nombre[..1].to_uppercase() + &nombre[1..]))?;
         }
         AppendMenuW(m, MF_POPUP, posturas.0 as usize, &HSTRING::from(tr("Postura", "Orientation")))?;
+        let elegibles = CreatePopupMenu()?;
+        for &id in medidas::catalogo() {
+            AppendMenuW(elegibles, marca(medidas::visto(id)), MEDIDA + id as usize, &HSTRING::from(medidas::etiqueta(id)))?;
+        }
+        AppendMenuW(m, MF_POPUP, elegibles.0 as usize, &HSTRING::from(tr("Datos del PC", "PC stats")))?;
+        let (luz, b) = (CreatePopupMenu()?, brillo::actual());
+        for (i, n) in NIVELES.into_iter().enumerate() {
+            AppendMenuW(luz, marca(b.nivel == Some(n)), NIVEL + i, &HSTRING::from(format!("{n} %")))?;
+        }
+        AppendMenuW(luz, MF_SEPARATOR, 0, None)?;
+        AppendMenuW(luz, marca(b.apagar), APAGAR, &HSTRING::from(trf!("Apagada de {}:00 a {}:00", "Off from {}:00 to {}:00", b.desde, b.hasta)))?;
+        for (id, texto, hora) in [(DESDE, tr("Se apaga a las", "Turns off at"), b.desde), (HASTA, tr("Se enciende a las", "Turns on at"), b.hasta)] {
+            let horas = CreatePopupMenu()?;
+            for h in 0..24 {
+                AppendMenuW(horas, marca(h == hora), id + h as usize, &HSTRING::from(format!("{h}:00")))?;
+            }
+            AppendMenuW(luz, MF_POPUP, horas.0 as usize, &HSTRING::from(texto))?;
+        }
+        AppendMenuW(m, MF_POPUP, luz.0 as usize, &HSTRING::from(tr("Brillo", "Brightness")))?;
         AppendMenuW(m, MF_STRING, CERRAR, &HSTRING::from(tr("Salir", "Exit")))?;
         let mut p = POINT::default();
         GetCursorPos(&mut p)?;
@@ -373,8 +407,13 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             ANADIR => anadir(hwnd),
             CON_DATOS => pedir(Pedido::Datos),
             n @ GIRO..=13 => girar(hwnd, (n - GIRO) as u8),
+            n @ NIVEL..=24 => iluminar(Brillo { nivel: Some(NIVELES[n - NIVEL]), ..brillo::actual() }),
+            APAGAR => iluminar(Brillo { apagar: !brillo::actual().apagar, ..brillo::actual() }),
+            n @ DESDE..=63 => iluminar(Brillo { apagar: true, desde: (n - DESDE) as u16, ..brillo::actual() }),
+            n @ HASTA..=93 => iluminar(Brillo { apagar: true, hasta: (n - HASTA) as u16, ..brillo::actual() }),
             PARAR => CANCELAR.store(true, Relaxed),
             BORRAR_TODOS => borrar(hwnd, None),
+            n if n >= MEDIDA => pedir(Pedido::Medida((n - MEDIDA) as u32)),
             n if n >= EDITAR => editar(n - EDITAR),
             n if n >= BORRAR => borrar(hwnd, Some(n - BORRAR)),
             n => {

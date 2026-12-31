@@ -2,7 +2,7 @@
 //! Ventana para elegir qué parte del vídeo se ve y dónde van la hora, los datos y la música.
 use crate::datos::Musica;
 use crate::diseno::{self, Caja, Diseno, MINIMO, MUSICA};
-use crate::{Dato, Letras, bloque};
+use crate::{Letras, bloque, medidas};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::opacidad;
@@ -36,16 +36,6 @@ const BORDE: f64 = 9.0;
 /// Cuadrícula invisible, y distancia a la que tira el borde de otra caja; en píxeles de la pantalla.
 const CUADRO: f64 = 20.0;
 const IMAN: f64 = 12.0;
-fn ejemplo() -> [Dato; 5] {
-    let [cpu, temp_cpu, gpu, temp_gpu, ram] = crate::nombres_datos();
-    [
-        (cpu, Some(23.0), "%", 90.0),
-        (temp_cpu, Some(61.0), "°C", 85.0),
-        (gpu, Some(48.0), "%", 101.0),
-        (temp_gpu, Some(52.0), "°C", 85.0),
-        (ram, Some(63.0), "%", 90.0),
-    ]
-}
 
 #[derive(Clone, Copy)]
 enum Agarre {
@@ -209,7 +199,7 @@ impl Vista {
                     titulo: tr("Título de la canción", "Song title").into(), artista: tr("Artista", "Artist").into(), caratula: None, suena: false, pos: 80.0, total: 200.0, leido: 0,
                 };
                 let letras = Letras::new(diseno::escala(i, cw, ch) as f32);
-                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &ejemplo(), Some(&cancion), &l));
+                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &medidas::ejemplo(), Some(&cancion), &l));
                 self.dibujos[i] = Some(dibujo.unwrap_or_default());
             }
             let mut punto = |px: u32, py: u32, f: &dyn Fn(usize, u8) -> u8| {

@@ -125,6 +125,8 @@ pub struct Pantalla {
     n: u32,
     /// Con un vídeo en marcha, lo que se dibuja va encima y solo se ve esto.
     pub encima: Option<Encima>,
+    /// El último que se mandó, en %; None = no se sabe cuál tiene.
+    brillo: Option<u8>,
 }
 
 fn abrir(nombre: &str) -> serialport::Result<Box<dyn SerialPort>> {
@@ -160,7 +162,7 @@ impl Pantalla {
     pub fn new() -> io::Result<Self> {
         let puerto = abrir(&buscar()?)?;
         puerto.clear(ClearBuffer::Input)?;
-        let mut p = Pantalla { puerto, canales: 3, n: 0, encima: None };
+        let mut p = Pantalla { puerto, canales: 3, n: 0, encima: None, brillo: None };
         p.enviar(b"\x01\xef\x69\0\0\0\x01\0\0\0\xc5\xd3".to_vec(), 0)?;
         let id = String::from_utf8_lossy(&p.leer(23)?).trim_matches('\0').to_string();
         if !id.starts_with("chs_") {
@@ -240,8 +242,20 @@ impl Pantalla {
         r.trim().parse().map_err(|_| io::Error::other(trf!("Respuesta inesperada de la pantalla: {r:?}", "Unexpected answer from the screen: {r:?}")))
     }
 
+    /// En %; con 0 se apaga la luz. None = dejar el que tenga, salvo que esté apagada.
+    pub fn brillo(&mut self, nivel: Option<u8>) -> io::Result<()> {
+        let nivel = nivel.or(self.brillo.filter(|b| *b == 0).map(|_| 100));
+        if nivel.is_some() && nivel != self.brillo {
+            let valor = (nivel.unwrap_or(100) as u32 * 255 / 100) as u8;
+            self.enviar([b"\x7b\xef\x69\0\0\0\x01\0\0\0".as_slice(), &[valor]].concat(), 0)?;
+            self.brillo = nivel;
+        }
+        Ok(())
+    }
+
     /// Media vuelta a los vídeos; a las imágenes no les afecta.
     fn voltear(&mut self, si: bool) -> io::Result<()> {
+        self.brillo = None; // esta orden puede cambiarlo
         self.enviar([b"\x7d\xef\x69\0\0\0\x05\0\0\0\x2d\0\0".as_slice(), &[si as u8, 0]].concat(), 0)
     }
 

@@ -19,7 +19,8 @@ identifica como `chs_88inch.dev1_rom1.90`.
 
 ## Qué hace
 
-- **Panel:** hora y fecha, canción con carátula, uso y temperatura de CPU y GPU, y RAM. En horizontal o en vertical.
+- **Panel:** hora y fecha, canción con carátula, y los datos del PC que elijas: uso, temperatura, frecuencia y consumo
+  de CPU y GPU, memoria, discos, internet y volumen. En horizontal o en vertical.
 - **Vídeos de fondo:** los convierte, los sube a la pantalla (o a su tarjeta SD) y los reproduce en bucle.
 - **Editor:** eliges qué franja del vídeo se ve, y mueves, estiras u ocultas la hora, los datos y la música.
 - **Icono junto al reloj:** desde ahí se maneja todo. No hay ventana principal.
@@ -35,8 +36,8 @@ identifica como `chs_88inch.dev1_rom1.90`.
 | Pantalla TURZX de 8,8" por USB | **Solo probado con `chs_88inch.dev1_rom1.90`**; otros modelos pueden no funcionar | Sí |
 | [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio | Compilar el programa tú mismo | No, si lo descargas |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Añadir vídeos | Solo para vídeos |
-| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | Temperatura de la CPU (Ryzen). Abierto como administrador y con su servidor web en el puerto 8085 | No |
-| Gráfica AMD con su controlador | Uso y temperatura de la GPU | No |
+| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | Temperatura, frecuencia y consumo de la CPU (Ryzen). Abierto como administrador y con su servidor web en el puerto 8085 | No |
+| Gráfica AMD con su controlador | Los datos de la GPU | No |
 | Tarjeta microSD en la pantalla | Guardar más vídeos: sin ella caben unos 68 MB | No |
 
 Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
@@ -66,6 +67,8 @@ Pulsa el icono junto al reloj:
 
 - **Panel:** vuelve al panel.
 - **Vídeo:** elegir, añadir, editar los recuadros o borrar, uno o todos.
+- **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
+- **Brillo:** cuánto brilla, y a qué horas se apaga sola.
 - **Postura:** horizontal, vertical y las dos al revés. Un vídeo se pone del revés al momento, con el mismo archivo; para
   pasarlo de horizontal a vertical hace falta otro, porque se ve otra parte de la imagen.
 
