@@ -63,8 +63,9 @@ página oficial, o en una ventana de Terminal: `winget install Guru3D.RTSS`. Pro
 Windows puede avisar de que no conoce el programa, porque no va firmado: *Más información → Ejecutar de todas formas*.
 Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
 
-**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y ya se lo
-hemos comunicado a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
+**Aviso sobre los antivirus:** Kaspersky podía borrar el programa. El 31 de diciembre de 2026 nos confirmó que era una detección falsa
+de la v0.8.0 y que la corregirá. Si todavía te lo borra, actualiza el antivirus. Aún no hemos avisado a otros antivirus: si el tuyo lo
+marca, cuéntanoslo en Issues. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
 
 ### Compilarlo tú
 

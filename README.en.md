@@ -65,8 +65,10 @@ page, or in a Terminal window: `winget install Guru3D.RTSS`. Tested with RivaTun
 Windows may warn that it does not recognise the program, because it is not signed: *More info → Run anyway*.
 To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
 
-**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and have reported it
-to Kaspersky. The code is public and the file is built on GitHub. If you are not convinced, do not install it, or build it yourself.
+**Note about antivirus programs:** Kaspersky could delete the program. On December 31, 2026 it confirmed to us that this was a false
+detection of v0.8.0 and that it will be fixed. If it still deletes it, update your antivirus. We have not contacted other antivirus
+vendors yet: if yours flags it, tell us in Issues. The code is public and the file is built on GitHub. If you are not convinced, do not
+install it, or build it yourself.
 
 ### Build it yourself
 
