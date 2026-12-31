@@ -707,6 +707,9 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                             let vista = diseno::vista(&ruta);
                             let _ = std::fs::create_dir_all(vista.with_file_name(""));
                             let _ = eleccion.vista.save(vista); // sin ella se coloca sobre un fondo liso
+                            if let Some(v) = eleccion.viejo.filter(|v| *v != ruta) {
+                                icono::pedir(Pedido::Borrar(v));
+                            }
                             (video, tema) = (Some(Puesto::new(ruta)?), None);
                         }
                         Err(e) => icono::avisar(&e.to_string()),

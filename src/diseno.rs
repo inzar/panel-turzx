@@ -103,6 +103,10 @@ pub struct Diseno {
     pub visibles: [bool; 3],
     /// Archivo del PC del que salió el vídeo; vacío si no se sabe.
     pub origen: String,
+    /// Lo que dura cada foto, si es un pase.
+    pub segundos: u32,
+    /// Dónde se apoyan las fotos en lo que sobra: 0 a la izquierda o arriba, 1 a la derecha o abajo.
+    pub lado: f64,
     /// Los datos del PC que se ven. Es el mismo en todos y se guarda aparte.
     pub vistos: u64,
 }
@@ -115,7 +119,7 @@ impl Diseno {
         } else {
             [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0)]
         };
-        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new(), vistos: medidas::VISTOS.load(Relaxed) }
+        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new(), segundos: 10, lado: 0.5, vistos: medidas::VISTOS.load(Relaxed) }
     }
 
     /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.
@@ -177,13 +181,15 @@ impl Diseno {
     }
 
     fn a_json(&self) -> Value {
-        json!({ "giro": self.giro, "archivo": self.archivo, "cajas": self.cajas.map(|c| [c.x, c.y, c.w, c.h]), "visibles": self.visibles, "origen": self.origen })
+        json!({ "giro": self.giro, "archivo": self.archivo, "cajas": self.cajas.map(|c| [c.x, c.y, c.w, c.h]), "visibles": self.visibles, "origen": self.origen, "segundos": self.segundos, "lado": self.lado })
     }
 
     fn de_json(v: &Value) -> Option<Self> {
         let mut d = Diseno::nuevo(v["giro"].as_u64()? as u8);
         d.archivo = v["archivo"].as_u64().map_or(d.giro, |a| a as u8);
         d.origen = v["origen"].as_str().unwrap_or_default().into();
+        d.segundos = v["segundos"].as_u64().map_or(d.segundos, |s| s.clamp(1, 60) as u32);
+        d.lado = v["lado"].as_f64().map_or(d.lado, |l| l.clamp(0.0, 1.0));
         for i in 0..3 {
             d.visibles[i] = v["visibles"][i].as_bool().unwrap_or(true);
             let n = |j: usize| v["cajas"][i][j].as_f64();

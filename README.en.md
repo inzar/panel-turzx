@@ -72,6 +72,8 @@ you press **Apply**. Right-click for a short menu to switch videos or exit.
 When it starts again, the program goes back to whatever was showing last.
 
 - **What is shown:** the panel, a video or a theme. Add videos, edit their boxes, and delete one or all of them there.
+- **Photo slideshow:** when adding, pick several at once (JPG, PNG, WebP or BMP). They play in name order, 3 to 60 seconds each, and are
+  shown whole, centred or resting on the side you choose. *Edit* changes an existing slideshow if the photos are still on the PC. They are stored on the screen as a video, so this needs ffmpeg too.
 - **Over the video:** whether the clock, the stats and the music are shown.
 - **PC stats:** which ones are shown, on the panel and over the videos.
 - **Brightness:** how bright it is, and the hours when it turns itself off.

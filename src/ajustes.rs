@@ -503,9 +503,9 @@ pub fn abrir() -> Result<()> {
 
         nuevo(b, tr("Qué se ve", "What is shown"), grupo, -1, [0, 0, 300, 322])?;
         nuevo(w!("LISTBOX"), "", boton | WS_BORDER.0 | WS_VSCROLL.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, LISTA, [14, 24, 272, 138])?;
-        nuevo(b, tr("Añadir vídeo…", "Add video…"), boton, ANADIR, [14, 168, 132, 28])?;
-        nuevo(b, tr("Añadir tema…", "Add theme…"), boton, ANADIR_TEMA, [154, 168, 132, 28])?;
-        nuevo(b, tr("Recuadros del vídeo…", "Video boxes…"), boton, RECUADROS, [14, 202, 272, 28])?;
+        nuevo(b, tr("Añadir vídeo o fotos…", "Add video or photos…"), boton, ANADIR, [14, 168, 164, 28])?;
+        nuevo(b, tr("Añadir tema…", "Add theme…"), boton, ANADIR_TEMA, [184, 168, 102, 28])?;
+        nuevo(b, tr("Editar pase o recuadros…", "Edit slideshow or boxes…"), boton, RECUADROS, [14, 202, 272, 28])?;
         nuevo(b, tr("Borrar…", "Delete…"), boton, BORRAR, [14, 236, 132, 28])?;
         nuevo(b, tr("Borrar vídeos…", "Delete videos…"), boton, BORRAR_TODOS, [154, 236, 132, 28])?;
         nuevo(s, tr("Postura:", "Orientation:"), 0, -1, [14, 284, 80, 22])?;

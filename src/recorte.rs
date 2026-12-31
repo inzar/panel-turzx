@@ -6,7 +6,7 @@ use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::opacidad;
 use panel_turzx::trf;
-use panel_turzx::video::{duracion, fotograma};
+use panel_turzx::video::{Foto, abrir_foto, duracion, fotograma, fotos};
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,12 @@ const OTRO_MOMENTO: i32 = 10;
 /// Mayús pulsada, en los avisos del ratón.
 const MK_SHIFT: usize = 4;
 const POSTURA: i32 = 11;
+const DURACION: i32 = 12;
+const ANTERIOR: i32 = 13;
+/// Temporizador que pasa las fotos.
+const PASAR: usize = 1;
+/// Segundos que puede durar cada foto.
+const DURACIONES: [u32; 6] = [3, 5, 10, 15, 30, 60];
 /// Casillas de las cajas, en el orden de diseno::nombres().
 const VER: i32 = 20;
 /// Alto de lo que va debajo de la foto.
@@ -47,6 +53,12 @@ enum Agarre {
 struct Vista {
     /// Vídeo del PC que se está recortando; None si solo se colocan las cajas.
     origen: Option<PathBuf>,
+    /// Las fotos, si es un pase. Se ven enteras: en vez de recortar se elige dónde se apoyan.
+    fotos: Vec<PathBuf>,
+    /// La que se ve, para poder moverla.
+    suelta: Option<Foto>,
+    /// Es un pase ya guardado; la postura se cambia en los ajustes.
+    editando: bool,
     segundos: f64,
     momento: usize,
     foto: RgbImage,
@@ -66,6 +78,8 @@ struct Vista {
     raton: (f64, f64),
     inicio: Option<(Diseno, f64)>,
     aceptado: bool,
+    /// Se ha cerrado para volver a abrirse con la forma de la otra postura.
+    otra_forma: bool,
 }
 
 thread_local! {
@@ -135,6 +149,16 @@ impl Vista {
     fn mover(&mut self, agarre: Agarre, dx: f64, dy: f64, iman: bool) {
         let k = self.k();
         match agarre {
+            Agarre::Franja if let Some(f) = &self.suelta => {
+                let (x, y) = f.sobra();
+                let (d, sobra) = if x > 0 { (dx, x as f64) } else { (dy, y as f64) };
+                if sobra > 0.0 {
+                    let lado = (self.diseno.lado + d / sobra).clamp(0.0, 1.0);
+                    let cerca = [0.0, 0.5, 1.0].into_iter().find(|l| iman && (l - lado).abs() * sobra <= IMAN * k);
+                    self.diseno.lado = cerca.unwrap_or(lado);
+                    self.foto = f.en(self.diseno.lado);
+                }
+            }
             Agarre::Franja => {
                 let ((w, h), (.., fw, fh)) = (self.foto.dimensions(), self.franja());
                 // solo sobra en una de las dos direcciones
@@ -233,6 +257,26 @@ impl Vista {
         volcar(dc, &self.pintar(), (w, h), sitio);
     }
 
+    /// La foto del pase que se ve.
+    fn actual(&self) -> &Path {
+        &self.fotos[self.momento % self.fotos.len()]
+    }
+
+    /// Qué foto es, para el título de la ventana.
+    fn cual(&self) -> String {
+        let nombre = self.actual().file_name().unwrap_or_default().to_string_lossy();
+        let (n, total) = (self.momento % self.fotos.len() + 1, self.fotos.len());
+        trf!("Pase de fotos: {n} de {total} ({nombre})", "Photo slideshow: {n} of {total} ({nombre})")
+    }
+
+    /// Si no se puede leer se queda la que había.
+    fn poner_foto(&mut self) {
+        if let Ok(f) = abrir_foto(self.actual(), self.foto.dimensions()) {
+            self.foto = f.en(self.diseno.lado);
+            self.suelta = Some(f);
+        }
+    }
+
     fn otro_momento(&mut self) {
         let Some(origen) = &self.origen else { return };
         self.momento += 1;
@@ -241,6 +285,31 @@ impl Vista {
             && f.dimensions() == self.foto.dimensions()
         {
             self.foto = f;
+        }
+    }
+}
+
+/// La foto como se verá, lo más grande que quepa.
+fn en_grande(foto: &Path, diseno: &Diseno) -> io::Result<Foto> {
+    let ((mw, mh), tumbada) = (hueco(), diseno.giro % 2 == 0);
+    let corto = if tumbada { (mw / 4).min(mh) } else { mw.min(mh / 4) };
+    abrir_foto(foto, if tumbada { (corto * 4, corto) } else { (corto, corto * 4) })
+}
+
+/// Pasa a la foto que esté a esa distancia, y vuelve a contar el tiempo.
+fn pasar(hwnd: HWND, cuantas: usize) {
+    cambiar(hwnd, |v| {
+        v.momento = (v.momento + cuantas) % v.fotos.len();
+        v.poner_foto();
+    });
+    rotular(hwnd);
+}
+
+fn rotular(hwnd: HWND) {
+    if let Some((titulo, segundos)) = con_vista(|v| (v.cual(), v.diseno.segundos)) {
+        unsafe {
+            let _ = SetWindowTextW(hwnd, &HSTRING::from(titulo));
+            SetTimer(Some(hwnd), PASAR, segundos * 1000, None);
         }
     }
 }
@@ -304,6 +373,8 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let _ = unsafe { LoadCursorW(None, cursor).map(|c| SetCursor(Some(c))) };
             return LRESULT(1);
         }
+        // no mientras se arrastra un recuadro
+        WM_TIMER if unsafe { GetCapture() } != hwnd => pasar(hwnd, 1),
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
         }
@@ -312,18 +383,30 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             cambiar(hwnd, |v| v.ajustar(0.0, -10.0 * pasos, 0.05 * pasos));
         }
         WM_COMMAND => match (wp.0 & 0xffff) as i32 {
+            ANTERIOR => pasar(hwnd, con_vista(|v| v.fotos.len() - 1).unwrap_or(0)),
+            OTRO_MOMENTO if con_vista(|v| !v.fotos.is_empty()) == Some(true) => pasar(hwnd, 1),
             OTRO_MOMENTO => cambiar(hwnd, Vista::otro_momento),
             POSTURA if (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
                 let giro = unsafe { SendMessageW(HWND(lp.0 as _), CB_GETCURSEL, None, None) }.0 as u8;
                 cambiar(hwnd, |v| {
-                    if v.diseno.giro % 2 != giro % 2 {
-                        v.corte = 0.5;
-                    }
+                    let otra_forma = v.diseno.giro % 2 != giro % 2;
                     v.diseno = v.diseno.clone().con_giro(giro);
+                    if otra_forma {
+                        v.corte = 0.5;
+                        v.otra_forma = !v.fotos.is_empty();
+                    }
                     v.elegida = None;
                 });
+                if con_vista(|v| v.otra_forma) == Some(true) {
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                }
             }
-            POSTURA if (wp.0 >> 16) as u32 == CBN_CLOSEUP => soltar_lista(hwnd),
+            DURACION if (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+                let i = unsafe { SendMessageW(HWND(lp.0 as _), CB_GETCURSEL, None, None) }.0;
+                con_vista(|v| v.diseno.segundos = DURACIONES[i as usize % DURACIONES.len()]);
+                rotular(hwnd);
+            }
+            POSTURA | DURACION if (wp.0 >> 16) as u32 == CBN_CLOSEUP => soltar_lista(hwnd),
             id if (VER..VER + 3).contains(&id) => cambiar(hwnd, |v| {
                 let i = (id - VER) as usize;
                 v.diseno.visibles[i] = !v.diseno.visibles[i]; // la casilla se marca sola
@@ -405,7 +488,8 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
     let (w, h) = (px(vista.foto.width() as f64), px(vista.foto.height() as f64));
     let ancho = w.max(px(690.0));
     vista.x = (ancho - w) / 2;
-    let (recorta, giro, con_datos, visibles) = (vista.origen.is_some(), vista.diseno.giro, vista.con_datos, vista.diseno.visibles);
+    let (segundos, editando) = (vista.diseno.segundos, vista.editando);
+    let (son_fotos, recorta, giro, con_datos, visibles) = (!vista.fotos.is_empty(), vista.origen.is_some(), vista.diseno.giro, vista.con_datos, vista.diseno.visibles);
     VISTA.set(Some(vista));
     unsafe {
         let programa = GetModuleHandleW(None)?.into();
@@ -428,7 +512,9 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         let letra = CreateFontW(-px(14.0), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
         let hijo = |tipo, texto: &HSTRING, extra, id, x, y, w, h| hijo(hwnd, letra, tipo, texto, extra, id, (x, y, w, h));
         let (m, alto, abajo) = (px(12.0), px(30.0), h + px(PIE - 42.0));
-        let ayuda = if recorta {
+        let ayuda = if son_fotos {
+            tr("Arrastra la foto para apoyarla en un lado; vale para todas. Arrastra los recuadros y estira sus bordes.", "Drag the photo to rest it on one side; it applies to all. Drag the boxes and stretch their edges.")
+        } else if recorta {
             tr("Arrastra la franja y los recuadros; estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the strip and the boxes; stretch their edges. They snap into line (Shift: free). Wheel: resize.")
         } else {
             tr("Arrastra los recuadros y estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the boxes and stretch their edges. They snap into line (Shift: free). Wheel: resize.")
@@ -442,9 +528,27 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
                 SendMessageW(c, BM_SETCHECK, Some(WPARAM(visibles[i] as usize)), None);
             }
         }
+        if son_fotos {
+            hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(352.0), h + px(43.0), px(76.0), px(22.0))?;
+            // el alto incluye la lista desplegada
+            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, DURACION, m + px(430.0), h + px(40.0), px(120.0), px(220.0))?;
+            for s in DURACIONES {
+                SendMessageW(lista, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(trf!("{s} segundos", "{s} seconds")).as_ptr() as isize)));
+            }
+            let cual = DURACIONES.iter().position(|&s| s >= segundos).unwrap_or(DURACIONES.len() - 1);
+            SendMessageW(lista, CB_SETCURSEL, Some(WPARAM(cual)), None);
+        }
         let (boton, principal) = (WS_TABSTOP.0, WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32);
         if recorta {
-            hijo(w!("BUTTON"), &tr("Ver otro momento", "Another frame").into(), boton, OTRO_MOMENTO, m, abajo, px(140.0), alto)?;
+            if son_fotos {
+                hijo(w!("BUTTON"), &"◀".into(), boton, ANTERIOR, m, abajo, px(66.0), alto)?;
+                hijo(w!("BUTTON"), &"▶".into(), boton, OTRO_MOMENTO, m + px(74.0), abajo, px(66.0), alto)?;
+                rotular(hwnd);
+            } else {
+                hijo(w!("BUTTON"), &tr("Ver otro momento", "Another frame").into(), boton, OTRO_MOMENTO, m, abajo, px(140.0), alto)?;
+            }
+        }
+        if recorta && !editando {
             hijo(w!("STATIC"), &tr("Postura:", "Orientation:").into(), 0, -1, m + px(156.0), abajo + px(5.0), px(74.0), px(22.0))?;
             // el alto incluye la lista desplegada
             let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), boton | CBS_DROPDOWNLIST as u32, POSTURA, m + px(232.0), abajo + px(2.0), px(170.0), px(200.0))?;
@@ -453,7 +557,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
             }
             SendMessageW(lista, CB_SETCURSEL, Some(WPARAM(giro as usize)), None);
         }
-        let aceptar = if recorta { tr("Convertir", "Convert") } else { tr("Guardar", "Save") };
+        let aceptar = if son_fotos && !editando { tr("Crear pase", "Create") } else if recorta && !editando { tr("Convertir", "Convert") } else { tr("Guardar", "Save") };
         let aceptar = hijo(w!("BUTTON"), &aceptar.into(), principal, IDOK.0, ancho - px(232.0), abajo, px(110.0), alto)?;
         hijo(w!("BUTTON"), &tr("Cancelar", "Cancel").into(), boton, IDCANCEL.0, ancho - px(112.0), abajo, px(100.0), alto)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -462,7 +566,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             // antes que IsDialogMessage, que usaría las flechas para cambiar de botón
-            if m.message == WM_KEYDOWN && GetDlgItem(Some(hwnd), POSTURA).ok() != Some(m.hwnd) && tecla(hwnd, VIRTUAL_KEY(m.wParam.0 as u16)) {
+            if m.message == WM_KEYDOWN && ![POSTURA, DURACION].iter().any(|&l| GetDlgItem(Some(hwnd), l).ok() == Some(m.hwnd)) && tecla(hwnd, VIRTUAL_KEY(m.wParam.0 as u16)) {
                 continue;
             }
             if !IsDialogMessageW(hwnd, &m).as_bool() {
@@ -472,13 +576,13 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         }
         let _ = DeleteObject(letra.into());
     }
-    Ok(VISTA.take().filter(|v| v.aceptado))
+    Ok(VISTA.take().filter(|v| v.aceptado || v.otra_forma))
 }
 
 fn nueva(foto: RgbImage, diseno: Diseno, con_datos: bool) -> Vista {
     Vista {
-        origen: None, segundos: 0.0, momento: 0, foto, x: 0, escala: escala_windows(), con_datos, corte: 0.5, diseno,
-        dibujos: [None, None, None], agarre: Agarre::Franja, elegida: None, raton: (0.0, 0.0), inicio: None, aceptado: false,
+        origen: None, fotos: Vec::new(), suelta: None, editando: false, segundos: 0.0, momento: 0, foto, x: 0, escala: escala_windows(), con_datos, corte: 0.5, diseno,
+        dibujos: [None, None, None], agarre: Agarre::Franja, elegida: None, raton: (0.0, 0.0), inicio: None, aceptado: false, otra_forma: false,
     }
 }
 
@@ -488,16 +592,31 @@ pub struct Eleccion {
     pub diseno: Diseno,
     /// El fotograma ya recortado.
     pub vista: RgbImage,
+    /// Ruta en la pantalla del pase al que sustituye.
+    pub viejo: Option<String>,
 }
 
-/// Enseña un vídeo del PC y espera a que se elija qué se ve. None si se cancela.
-pub fn elegir(origen: &Path, con_datos: bool, diseno: Diseno) -> io::Result<Option<Eleccion>> {
-    let segundos = duracion(origen).unwrap_or(0.0);
-    let foto = fotograma(origen, segundos * MOMENTOS[0], hueco())?;
-    let vista = Vista { origen: Some(origen.into()), segundos, ..nueva(foto, diseno, con_datos) };
-    Ok(abrir(tr("Elige qué parte se ve en la pantalla", "Choose what is shown on the screen"), vista)?.map(|v| {
+/// Enseña un vídeo o unas fotos del PC y espera a que se elija qué se ve. None si se cancela.
+/// `viejo` es el pase ya guardado que se edita.
+pub fn elegir(con_datos: bool, diseno: Diseno, viejo: Option<String>) -> io::Result<Option<Eleccion>> {
+    let origen = PathBuf::from(&diseno.origen);
+    let (titulo, vista) = if let Some(fotos) = fotos(&diseno.origen) {
+        let suelta = en_grande(&fotos[0], &diseno)?;
+        let (foto, editando) = (suelta.en(diseno.lado), viejo.is_some());
+        (tr("Pase de fotos", "Photo slideshow"), Vista { origen: Some(origen), fotos, suelta: Some(suelta), editando, ..nueva(foto, diseno, con_datos) })
+    } else {
+        let segundos = duracion(&origen).unwrap_or(0.0);
+        let foto = fotograma(&origen, segundos * MOMENTOS[0], hueco())?;
+        (tr("Elige qué parte se ve en la pantalla", "Choose what is shown on the screen"), Vista { origen: Some(origen), segundos, ..nueva(foto, diseno, con_datos) })
+    };
+    let mut elegida = abrir(titulo, vista)?;
+    while let Some(v) = elegida.take_if(|v| v.otra_forma) {
+        let suelta = en_grande(v.actual(), &v.diseno)?;
+        elegida = abrir(titulo, Vista { foto: suelta.en(v.diseno.lado), suelta: Some(suelta), otra_forma: false, ..v })?;
+    }
+    Ok(elegida.map(|v| {
         let (x, y, w, h) = v.franja();
-        Eleccion { corte: v.corte, vista: imageops::crop_imm(&v.foto, x, y, w, h).to_image(), diseno: v.diseno }
+        Eleccion { corte: v.corte, vista: imageops::crop_imm(&v.foto, x, y, w, h).to_image(), diseno: v.diseno, viejo }
     }))
 }
 
@@ -525,6 +644,21 @@ mod tests {
         assert_eq!(franja((304, 540), tumbada, 0.5), (0, 232, 304, 76)); // vídeo vertical
         assert_eq!(franja((960, 120), tumbada, 0.5), (240, 0, 480, 120)); // más ancho que la pantalla
         assert_eq!(franja((960, 540), de_pie, 1.0), (825, 0, 135, 540));
+    }
+
+    #[test]
+    fn apoyar_la_foto() {
+        let archivo = std::env::temp_dir().join("turzx-apoyar.png");
+        RgbImage::new(100, 100).save(&archivo).unwrap();
+        let suelta = abrir_foto(&archivo, (960, 240)).unwrap(); // sobran 720, a mitad de tamaño
+        let mut v = Vista { suelta: Some(suelta), ..nueva(RgbImage::new(960, 240), Diseno::nuevo(0), true) };
+        let mut mover = |dx, iman| {
+            v.mover(Agarre::Franja, dx, 0.0, iman);
+            v.diseno.lado
+        };
+        assert_eq!((mover(-180.0, true), mover(177.0, true)), (0.25, 0.5)); // cerca del centro se pega
+        assert_eq!((mover(357.0, true), mover(-3.6, false), mover(-9999.0, false)), (1.0, 0.995, 0.0));
+        std::fs::remove_file(archivo).unwrap();
     }
 
     #[test]

@@ -70,6 +70,8 @@ Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedar�
 Al volver a abrirse, el programa sigue con lo último que se veía.
 
 - **Qué se ve:** el panel, un vídeo o un tema. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
+- **Pase de fotos:** al añadir, elige varias a la vez (JPG, PNG, WebP o BMP). Van por orden de nombre, de 3 a 60 segundos cada una, y se
+  ven enteras, centradas o apoyadas en el lado que quieras. *Editar* cambia un pase ya hecho si las fotos siguen en el PC. Se guardan en la pantalla como un vídeo, así que también necesita ffmpeg.
 - **Sobre el vídeo:** si se ve la hora, los datos y la música.
 - **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.

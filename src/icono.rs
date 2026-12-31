@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Icono junto al reloj de Windows, con un menú para elegir qué sale en la pantalla.
 use crate::diseno::{self, Diseno};
-use crate::{ajustes, recorte, tema};
+use crate::recorte::{self, Eleccion};
+use crate::{ajustes, tema};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
-use panel_turzx::video::{convertir, nombre_seguro};
+use panel_turzx::video::{ENTRE_FOTOS, convertir, convertir_fotos, fotos, nombre_seguro};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
@@ -13,8 +14,8 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification};
-use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW};
-use windows::Win32::UI::Shell::{
+use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPEN_FILENAME_FLAGS, OPENFILENAMEW};
+use windows::Win32::UI::Shell::{StrCmpLogicalW,
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,7 +36,7 @@ pub enum Pedido {
     /// Se ha cambiado dónde van la información de este vídeo.
     Colocado(String),
     /// Archivo ya convertido, que se borra al subirlo, su nombre y lo que se eligió para él.
-    Subir(PathBuf, String, recorte::Eleccion),
+    Subir(PathBuf, String, Eleccion),
 }
 
 /// Lo que muestra el menú; lo actualiza el hilo del panel.
@@ -162,14 +163,21 @@ pub fn pedir(p: Pedido) {
     }
 }
 
-/// Pide un vídeo del PC.
-fn escoger(hwnd: HWND, titulo: &str) -> Option<PathBuf> {
-    pedir_archivo(hwnd, titulo, tr("Vídeos", "Videos"), "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif")
+/// Pide un vídeo del PC, o una o varias fotos.
+fn escoger(hwnd: HWND, titulo: &str) -> Option<String> {
+    let tipos = "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif;*.jpg;*.jpeg;*.png;*.webp;*.bmp";
+    let elegidos = pedir_archivos(hwnd, titulo, tr("Vídeos y fotos", "Videos and photos"), tipos, OFN_ALLOWMULTISELECT);
+    let origen = elegidos.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(&ENTRE_FOTOS.to_string());
+    if elegidos.len() > 1 && fotos(&origen).is_none() {
+        avisar(tr("Elige un solo vídeo, o varias fotos.", "Choose a single video, or several photos."));
+        return None;
+    }
+    Some(origen).filter(|o| !o.is_empty())
 }
 
 /// Pide un tema del programa original y lo añade. Devuelve su nombre.
 pub fn anadir_tema(hwnd: HWND) -> Option<String> {
-    let archivo = pedir_archivo(hwnd, tr("Tema del programa original", "Theme from the original program"), tr("Temas", "Themes"), "*.turtheme")?;
+    let archivo = pedir_archivos(hwnd, tr("Tema del programa original", "Theme from the original program"), tr("Temas", "Themes"), "*.turtheme", Default::default()).pop()?;
     let (texto, nombre) = match tema::anadir(&archivo) {
         Ok((nombre, None)) => return Some(nombre),
         Ok((nombre, Some(faltan))) => (trf!("Tema añadido. Aún no se verá igual que en el original; falta:\n\n{faltan}.", "Theme added. It will not look exactly like the original yet; missing:\n\n{faltan}."), Some(nombre)),
@@ -197,10 +205,11 @@ pub fn borrar_tema(hwnd: HWND, nombre: &str) {
     }
 }
 
-fn pedir_archivo(hwnd: HWND, titulo: &str, tipos: &str, cuales: &str) -> Option<PathBuf> {
+/// Los archivos elegidos, por orden de nombre; ninguno si se cancela.
+fn pedir_archivos(hwnd: HWND, titulo: &str, tipos: &str, cuales: &str, mas: OPEN_FILENAME_FLAGS) -> Vec<PathBuf> {
     let titulo = HSTRING::from(titulo);
     let filtro = HSTRING::from(format!("{tipos}\0{cuales}\0{}\0*.*\0", tr("Todos los archivos", "All files")));
-    let mut ruta = [0u16; 4096];
+    let mut ruta = vec![0u16; 1 << 18]; // caben miles de fotos
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -208,33 +217,45 @@ fn pedir_archivo(hwnd: HWND, titulo: &str, tipos: &str, cuales: &str) -> Option<
         lpstrFile: PWSTR(ruta.as_mut_ptr()),
         nMaxFile: ruta.len() as u32,
         lpstrTitle: PCWSTR(titulo.as_ptr()),
-        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | mas,
         ..Default::default()
     };
     if !unsafe { GetOpenFileNameW(&mut o) }.as_bool() {
-        return None;
+        return Vec::new();
     }
-    let fin = ruta.iter().position(|&c| c == 0).unwrap_or(ruta.len());
-    Some(PathBuf::from(String::from_utf16_lossy(&ruta[..fin])))
+    // uno: su ruta; varios: la carpeta y los nombres
+    let mut partes = ruta.split(|&c| c == 0).take_while(|p| !p.is_empty()).map(String::from_utf16_lossy);
+    let primera = PathBuf::from(partes.next().unwrap_or_default());
+    let mut nombres: Vec<_> = partes.collect();
+    if nombres.is_empty() {
+        return vec![primera];
+    }
+    nombres.sort_by(|a, b| unsafe { StrCmpLogicalW(&HSTRING::from(a), &HSTRING::from(b)) }.cmp(&0)); // como el Explorador: 2 antes que 10
+    nombres.into_iter().map(|n| primera.join(n)).collect()
 }
 
 pub fn anadir(hwnd: HWND) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
-    match escoger(hwnd, tr("Vídeo para la pantalla", "Video for the screen")) {
-        Some(origen) => preparar(origen, Diseno::nuevo(diseno::leer(diseno::PANEL).giro)),
+    match escoger(hwnd, tr("Un vídeo, o varias fotos, para la pantalla", "A video, or several photos, for the screen")) {
+        Some(origen) => preparar(origen, Diseno::nuevo(diseno::leer(diseno::PANEL).giro), None),
         None => ANADIENDO.store(false, Relaxed),
     }
 }
 
-/// Pregunta qué parte se ve, y convierte el vídeo en otro hilo; el panel sigue mientras tanto.
-fn preparar(origen: PathBuf, diseno: Diseno) {
-    let diseno = Diseno { origen: origen.to_string_lossy().into(), ..diseno };
+/// Pregunta qué parte se ve, y convierte el vídeo o las fotos en otro hilo; el panel sigue mientras tanto.
+/// `viejo` es la ruta del pase que se edita: si cambian las fotos se hace otro y, ya subido, se borra ese.
+fn preparar(origen: String, diseno: Diseno, viejo: Option<String>) {
+    let diseno = Diseno { origen: origen.clone(), ..diseno };
     std::thread::spawn(move || {
         let listo = std::env::temp_dir().join("panel-turzx.mp4");
         *PROGRESO.lock().unwrap() = tr("Eligiendo qué parte se ve…", "Choosing what is shown…").into();
-        let eleccion = match recorte::elegir(&origen, DATOS.load(Relaxed), diseno) {
+        let eleccion = match recorte::elegir(DATOS.load(Relaxed) || viejo.is_some(), diseno.clone(), viejo) {
+            Ok(Some(Eleccion { diseno: d, viejo: Some(ruta), .. })) if (d.segundos, d.lado) == (diseno.segundos, diseno.lado) => {
+                recolocar(ruta, d);
+                return acabar(&listo);
+            }
             Ok(Some(mut e)) => {
                 e.diseno.archivo = e.diseno.giro;
                 e
@@ -247,12 +268,23 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
         };
         CANCELAR.store(false, Relaxed);
         CONVIRTIENDO.store(true, Relaxed);
-        *PROGRESO.lock().unwrap() = tr("Convirtiendo vídeo…", "Converting video…").into(); // hasta el primer porcentaje, o si no se sabe cuánto dura
-        rotular(tr("Convirtiendo vídeo…", "Converting video…"));
-        avisar(tr("Convirtiendo el vídeo. Deja el ratón sobre el icono o abre el menú para ver cuánto lleva.", "Converting the video. Hover over the icon or open the menu to see the progress."));
-        let r = convertir(&origen, &listo, eleccion.corte, eleccion.diseno.giro, &CANCELAR, |parte| progreso(tr("Convirtiendo vídeo", "Converting video"), parte));
+        let (fotos, origen) = (fotos(&origen), PathBuf::from(origen));
+        let fase = if fotos.is_some() { tr("Preparando las fotos", "Preparing the photos") } else { tr("Convirtiendo vídeo", "Converting video") };
+        *PROGRESO.lock().unwrap() = format!("{fase}…"); // hasta el primer porcentaje, o si no se sabe cuánto dura
+        rotular(&format!("{fase}…"));
+        avisar(&trf!("{fase}. Deja el ratón sobre el icono o abre el menú para ver cuánto lleva.", "{fase}. Hover over the icon or open the menu to see the progress."));
+        let (giro, avance) = (eleccion.diseno.giro, |parte| progreso(fase, parte));
+        let (r, nombre) = match fotos {
+            // varias se llaman como su carpeta
+            Some(f) if f.len() > 1 => {
+                let carpeta = f[0].parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+                (convertir_fotos(&f, &listo, eleccion.diseno.segundos, eleccion.diseno.lado, giro, &CANCELAR, avance), nombre_seguro(Path::new(&trf!("fotos-{carpeta}.mp4", "photos-{carpeta}.mp4"))))
+            }
+            Some(f) => (convertir_fotos(&f, &listo, eleccion.diseno.segundos, eleccion.diseno.lado, giro, &CANCELAR, avance), nombre_seguro(&origen)),
+            None => (convertir(&origen, &listo, eleccion.corte, giro, &CANCELAR, avance), nombre_seguro(&origen)),
+        };
         match r {
-            Ok(()) => pedir(Pedido::Subir(listo, nombre_seguro(&origen), eleccion)),
+            Ok(()) => pedir(Pedido::Subir(listo, nombre, eleccion)),
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::Interrupted {
                     avisar(&e.to_string());
@@ -276,21 +308,34 @@ pub fn acabar(listo: &Path) {
     ANADIENDO.store(false, Relaxed);
 }
 
-/// Abre la ventana para editar los recuadros de un vídeo guardado, se esté viendo o no. El título dice cuál es.
+/// Guarda dónde van los recuadros de un vídeo que ya está en la pantalla.
+fn recolocar(ruta: String, d: Diseno) {
+    // la postura puede haber cambiado con la ventana abierta
+    match diseno::guardar(&ruta, Some(&d.con_giro(diseno::leer(&ruta).giro))) {
+        Ok(()) => pedir(Pedido::Colocado(ruta)),
+        Err(e) => avisar(&e.to_string()),
+    }
+}
+
+/// Abre la ventana para editar un pase, o los recuadros de un vídeo guardado, se esté viendo o no. El título dice cuál es.
 pub fn editar(ruta: String) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
+    let diseno = diseno::leer(&ruta);
+    if fotos(&diseno.origen).is_some() {
+        if estan(&diseno.origen) {
+            return preparar(diseno.origen.clone(), diseno, Some(ruta));
+        }
+        avisar(tr("Faltan fotos de este pase en el PC: solo se pueden mover los recuadros.", "Some photos of this slideshow are missing from the PC: only the boxes can be moved."));
+    }
     *PROGRESO.lock().unwrap() = tr("Editando los recuadros…", "Editing the boxes…").into();
     std::thread::spawn(move || {
         let vista = image::open(diseno::vista(&ruta)).ok().map(|i| i.into_rgb8());
-        let r = recorte::colocar(&etiqueta(&ruta), vista, diseno::leer(&ruta)).and_then(|d| match d {
-            // la postura puede haber cambiado con la ventana abierta
-            Some(d) => diseno::guardar(&ruta, Some(&d.con_giro(diseno::leer(&ruta).giro))).map(|_| pedir(Pedido::Colocado(ruta))),
-            None => Ok(()),
-        });
-        if let Err(e) = r {
-            avisar(&e.to_string());
+        match recorte::colocar(&etiqueta(&ruta), vista, diseno) {
+            Ok(Some(d)) => recolocar(ruta, d),
+            Ok(None) => {}
+            Err(e) => avisar(&e.to_string()),
         }
         ANADIENDO.store(false, Relaxed);
     });
@@ -319,6 +364,11 @@ pub fn borrar(hwnd: HWND, rutas: Vec<String>) {
     }
 }
 
+/// Si el vídeo o las fotos de los que salió siguen en el PC.
+fn estan(origen: &str) -> bool {
+    origen.split(ENTRE_FOTOS).all(|p| Path::new(p).is_file())
+}
+
 /// Cambia la postura del panel y, si se dice uno, de ese vídeo. De horizontal a vertical hace falta otro archivo, porque se
 /// ve otra parte: se usa el que ya haya o se prepara.
 pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
@@ -341,7 +391,7 @@ pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
     if ANADIENDO.swap(true, Relaxed) {
         return avisar(tr("Ya se está preparando un vídeo. Cambia la postura de este cuando acabe.", "A video is already being prepared. Change this one's orientation when it finishes."));
     }
-    let guardado = Some(PathBuf::from(&actual.origen)).filter(|o| o.is_file());
+    let guardado = Some(actual.origen.clone()).filter(|o| estan(o));
     let buscar = if guardado.is_some() { "" } else { tr("\n\nTendrás que elegir el archivo original.", "\n\nYou will have to choose the original file.") };
     let postura = diseno::giros()[giro as usize];
     let pregunta = HSTRING::from(trf!(
@@ -349,9 +399,9 @@ pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
         "This video is not prepared for the “{postura}” orientation.\nPrepare it now? It will be saved as another video.{buscar}"
     ));
     let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, &HSTRING::from(programa_nombre()), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST) };
-    let origen = if r == IDYES { guardado.or_else(|| escoger(hwnd, tr("Elige el vídeo original", "Choose the original video"))) } else { None };
+    let origen = if r == IDYES { guardado.or_else(|| escoger(hwnd, tr("Elige el vídeo o las fotos originales", "Choose the original video or photos"))) } else { None };
     match origen {
-        Some(origen) => preparar(origen, actual.con_giro(giro)),
+        Some(origen) => preparar(origen, actual.con_giro(giro), None),
         None => ANADIENDO.store(false, Relaxed),
     }
 }
