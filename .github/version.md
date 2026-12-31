@@ -16,6 +16,12 @@ hemos comunicado a Kaspersky. El código es público y el archivo se compila en 
 - **Gráficas NVIDIA e Intel,** con LibreHardwareMonitor. **Sin probar:** no tenemos ninguna. Si tienes una, cuéntanos cómo va.
 - **Vistas previas animadas** en los ajustes y en el editor.
 
+**Para ver los FPS hace falta RivaTuner (nuevo):** es un programa gratuito aparte, y tiene que estar abierto mientras juegas. Sin él todo
+lo demás funciona igual y los FPS salen como «—». Se instala desde [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), su
+página oficial, o en una ventana de Terminal: `winget install Guru3D.RTSS`. Probado con RivaTuner 7.3.7 y Cuphead.
+
+**Ciérralo antes de jugar en línea con antitrampas** (Helldivers 2, por ejemplo): puede chocar con él e impedir que el juego arranque.
+
 Los pases necesitan ffmpeg, como los vídeos. Las HEIC necesitan además las extensiones HEIF y HEVC de Microsoft Store.
 
 Los datos de la gráfica se han probado con una AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
@@ -49,6 +55,12 @@ to Kaspersky. The code is public and the file is built on GitHub. If you are not
 - **Choose the disk** shown by themes and used for the temperature.
 - **NVIDIA and Intel graphics cards,** through LibreHardwareMonitor. **Untested:** we do not have one. If you do, tell us how it goes.
 - **Animated previews** in the settings and the editor.
+
+**Showing FPS requires RivaTuner (new):** it is a separate free program and must be running while you play. Without it everything
+else works the same and FPS are shown as “—”. Get it from [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), its official
+page, or in a Terminal window: `winget install Guru3D.RTSS`. Tested with RivaTuner 7.3.7 and Cuphead.
+
+**Close it before playing online games with anti-cheat** (Helldivers 2, for example): it may conflict with it and stop the game from starting.
 
 Slideshows need ffmpeg, like videos. HEIC photos also need the HEIF and HEVC extensions from the Microsoft Store.
 

@@ -48,6 +48,14 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 
 If something optional is missing, everything else still works and that value is shown as "—".
 
+### Game FPS
+
+**Showing FPS requires RivaTuner:** it is a separate free program and must be running while you play. Without it everything
+else works the same and FPS are shown as “—”. Get it from [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), its official
+page, or in a Terminal window: `winget install Guru3D.RTSS`. Tested with RivaTuner 7.3.7 and Cuphead.
+
+**Close it before playing online games with anti-cheat** (Helldivers 2, for example): it may conflict with it and stop the game from starting.
+
 ## Install
 
 1. Download `panel-turzx-windows-x64.zip` from the [latest release](https://github.com/inzar/panel-turzx/releases/latest) and unzip it.

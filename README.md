@@ -46,6 +46,14 @@ identifica como `chs_88inch.dev1_rom1.90`.
 
 Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
 
+### FPS de los juegos
+
+**Para ver los FPS hace falta RivaTuner:** es un programa gratuito aparte, y tiene que estar abierto mientras juegas. Sin él todo
+lo demás funciona igual y los FPS salen como «—». Se instala desde [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), su
+página oficial, o en una ventana de Terminal: `winget install Guru3D.RTSS`. Probado con RivaTuner 7.3.7 y Cuphead.
+
+**Ciérralo antes de jugar en línea con antitrampas** (Helldivers 2, por ejemplo): puede chocar con él e impedir que el juego arranque.
+
 ## Instalar
 
 1. Descarga `panel-turzx-windows-x64.zip` de la [última versión](https://github.com/inzar/panel-turzx/releases/latest) y descomprímelo.
