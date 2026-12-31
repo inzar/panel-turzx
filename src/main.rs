@@ -21,6 +21,7 @@ mod nrbf;
 mod recorte;
 mod tema;
 mod tiempo;
+mod web;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, point};
 use datos::{Musica, que_suena};
@@ -31,6 +32,7 @@ use image::{Pixel, Rgb, RgbImage, RgbaImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, Imagen, MAX_PARCIAL, Pantalla, cambios, opacidad};
 use panel_turzx::trf;
+use panel_turzx::ventana::Captura;
 use tema::Tema;
 use tiempo::Tiempo;
 use std::io::ErrorKind;
@@ -40,7 +42,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Sesiones;
-use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::Foundation::{HWND, SYSTEMTIME};
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -279,6 +282,8 @@ fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], v
     if cual == MUSICA {
         if let Some(m) = musica {
             reproductor(i, m, l, &diseno::reproductor(w, h));
+        } else {
+            escribir(i, (w as f32 / 2.0, 0.5), (h as f32 / 2.0, Y::Medio), tr("No suena nada", "Nothing playing"), SUAVE, &l.artista);
         }
         return img;
     }
@@ -397,16 +402,15 @@ impl Capa {
 
     /// Imagen horizontal para la pantalla; solo importan las zonas de diseno.encima().
     fn dibujar(&self, ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>) -> RgbImage {
-        self.girar(self.derecha(ahora, datos, musica, |_, x, y| (x, y)))
+        self.girar(self.derecha(ahora, datos, musica))
     }
 
-    /// Tal como se mira. `sitio` puede cambiar dónde va cada caja.
-    fn derecha(&self, ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>, sitio: impl Fn(usize, u32, u32) -> (u32, u32)) -> RgbImage {
+    /// Tal como se mira. En el panel, la caja de la música se ve aunque no suene nada.
+    fn derecha(&self, ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>) -> RgbImage {
         let (w, h) = self.diseno.lienzo();
         let mut img = RgbImage::from_pixel(w, h, FONDO);
-        for i in self.diseno.puestas(musica.is_some(), el_tiempo(datos).is_some()) {
+        for i in self.diseno.puestas(musica.is_some() || self.diseno.panel.is_some(), el_tiempo(datos).is_some()) {
             let (x, y, ..) = self.diseno.rect(i);
-            let (x, y) = sitio(i, x, y);
             let c = self.diseno.cajas[i];
             let b = bloque(i, (c.w, c.h), ahora, datos, self.diseno.vistos, musica, &self.letras[i]);
             imageops::replace(&mut img, &b, x as i64, y as i64);
@@ -445,11 +449,6 @@ fn preparar(que: Option<String>) -> Res<(Option<Puesto>, Option<(String, Tema)>)
     }
 }
 
-/// El panel, en la postura de la capa.
-fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
-    capa.girar(panel(ahora, musica, datos, capa))
-}
-
 /// Una canción inventada, para el editor y la vista previa.
 fn cancion() -> Musica {
     let (titulo, artista) = tr(("Título de la canción", "Artista"), ("Song title", "Artist"));
@@ -457,16 +456,37 @@ fn cancion() -> Musica {
 }
 
 /// Cómo quedaría, tal como se mira y con datos inventados: el panel o, si hay `fondo`, la información sobre él.
-fn previa(diseno: Diseno, fondo: Option<RgbImage>, encima: bool, tiempo: bool) -> Res<RgbImage> {
-    let datos = medidas::ejemplo(diseno.vistos | (tiempo as u64) << medidas::TIEMPO);
-    let (ahora, cancion) = (unsafe { GetLocalTime() }, cancion());
-    let ((w, h), capa) = (diseno.lienzo(), Capa::new(diseno)?);
-    let Some(fondo) = fondo else { return Ok(panel(&ahora, Some(&cancion), &datos, &capa)) };
-    // el vídeo puede estar recortado para la otra postura
-    let mut img = image::DynamicImage::from(fondo).resize_to_fill(w, h, imageops::FilterType::Triangle).into_rgb8();
-    if encima {
-        let info = capa.derecha(&ahora, &datos, Some(&cancion), |_, x, y| (x, y));
-        for i in capa.diseno.puestas(true, tiempo) {
+struct Previa {
+    capa: Capa,
+    fondo: Option<RgbImage>,
+    encima: bool,
+    datos: Vec<Dato>,
+    cancion: Musica,
+}
+
+impl Previa {
+    fn new(diseno: Diseno, fondo: Option<RgbImage>, encima: bool, tiempo: bool) -> Res<Self> {
+        let datos = medidas::ejemplo(diseno.vistos | (tiempo as u64) << medidas::TIEMPO);
+        let (w, h) = diseno.lienzo();
+        // el vídeo puede estar recortado para la otra postura
+        let fondo = fondo.map(|f| image::DynamicImage::from(f).resize_to_fill(w, h, imageops::FilterType::Triangle).into_rgb8());
+        Ok(Previa { capa: Capa::new(diseno)?, fondo, encima, datos, cancion: cancion() })
+    }
+
+    /// Si se ve el dibujo del tiempo.
+    fn se_mueve(&self) -> bool {
+        el_tiempo(&self.datos).is_some() && self.capa.diseno.visibles[diseno::TIEMPO] && (self.fondo.is_none() || self.encima)
+    }
+
+    fn dibujar(&self) -> RgbImage {
+        let (ahora, capa) = (unsafe { GetLocalTime() }, &self.capa);
+        let Some(fondo) = &self.fondo else { return capa.derecha(&ahora, &self.datos, Some(&self.cancion)) };
+        let mut img = fondo.clone();
+        if !self.encima {
+            return img;
+        }
+        let info = capa.derecha(&ahora, &self.datos, Some(&self.cancion));
+        for i in capa.diseno.puestas(true, el_tiempo(&self.datos).is_some()) {
             let (x0, y0, x1, y1) = capa.diseno.rect(i);
             let (c, (cx, cy, lado)) = (capa.diseno.cajas[i], diseno::reproductor(capa.diseno.cajas[i].w, capa.diseno.cajas[i].h).caratula);
             let (ax, ay) = ((c.x + cx) as u32, (c.y + cy) as u32);
@@ -478,34 +498,8 @@ fn previa(diseno: Diseno, fondo: Option<RgbImage>, encima: bool, tiempo: bool) -
                 (0..3).for_each(|k| f[k] = ((f[k] as u32 * (255 - a) + p[k] as u32 * a) / 255) as u8);
             }
         }
+        img
     }
-    Ok(img)
-}
-
-/// El panel tal como se mira.
-fn panel(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
-    let de_pie = capa.diseno.giro % 2 == 1;
-    let hay_tiempo = el_tiempo(datos).is_some();
-    // en el panel la música tiene su propio sitio, y el tiempo va bajo la hora
-    let mut img = capa.derecha(ahora, datos, None, |i, x, y| match i {
-        0 if hay_tiempo && !de_pie => (x, 10),
-        diseno::TIEMPO => if de_pie { (15, 365) } else { (21, 350) },
-        _ => (x, y),
-    });
-    let i = &mut img;
-    let l = &capa.letras[0]; // la hora del panel va a escala 1, igual que la música
-    // esquinas de la carátula y del texto, y centro del hueco entre la hora y los datos
-    let (caratula, texto, centro) = if !de_pie {
-        ((570.0, 70.0, 340.0), (940.0, 70.0), (970.0, 240.0))
-    } else {
-        ((70.0, 530.0, 340.0), (30.0, 910.0), (240.0, 895.0))
-    };
-    if let Some(m) = musica {
-        reproductor(i, m, l, &Reproductor { escala: 1.0, caratula, texto, ancho: 420.0, lineas: 3, barra: 280.0 });
-    } else {
-        escribir(i, (centro.0, 0.5), (centro.1, Y::Medio), tr("No suena nada", "Nothing playing"), SUAVE, &l.artista);
-    }
-    img
 }
 
 fn enviar_cambios<P: Pixel<Subpixel = u8> + PartialEq>(p: &mut Pantalla, anterior: &Imagen<P>, actual: &Imagen<P>) -> std::io::Result<u32> {
@@ -705,7 +699,9 @@ fn main() -> Res<()> {
 /// Muestra el panel, o el vídeo que se pida, hasta que se pide salir.
 fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) -> Res<()> {
     medidas::VISTOS.store(diseno::leer_vistos(), Relaxed);
+    medidas::DISCO.store(diseno::leer_disco(), Relaxed);
     brillo::cargar();
+    let mut captura = None::<(HWND, Captura)>;
     let (mut capa, gestor) = (Capa::new(diseno::leer(diseno::PANEL))?, Sesiones::RequestAsync()?.join()?);
     let mut lector = Lector::new();
     sleep(Duration::from_millis(200)); // hay datos que se miden entre dos lecturas
@@ -726,24 +722,28 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
             if let Some(p) = pantalla.take() {
                 p.apagar();
             }
+            captura = None;
             icono::SUELTA.store(true, Relaxed);
             sleep(Duration::from_millis(100));
             continue;
         }
         if let Ok(pedido) = pedidos.try_recv() {
+            captura = None; // puede cambiar la postura, o hacer falta la imagen entera
+            // los que no cambian lo que se ve acaban antes, con un continue
+            let ventana = if let Pedido::Clonar(v) = pedido { v } else { 0 };
             match pedido {
+                Pedido::Clonar(_) => (video, tema) = (None, None),
                 Pedido::Panel => (video, tema) = (None, None),
                 Pedido::Ver(que) => (video, tema) = preparar(Some(que))?,
                 Pedido::Colocado(ruta) => {
+                    if ruta == diseno::PANEL {
+                        capa = Capa::new(diseno::leer(diseno::PANEL))?; // con un vídeo puesto se verá al volver al panel
+                    }
                     if let Some(v) = video.as_mut().filter(|v| v.ruta == ruta) {
                         v.capa = Capa::new(diseno::leer(&ruta))?;
                         v.encima = None;
                     }
                     continue; // el vídeo sigue por donde iba
-                }
-                Pedido::Girar => {
-                    capa = Capa::new(diseno::leer(diseno::PANEL))?;
-                    continue; // con un vídeo puesto se verá al volver al panel
                 }
                 Pedido::Medidas(vistos) => {
                     medidas::VISTOS.store(vistos, Relaxed);
@@ -798,8 +798,13 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                     icono::acabar(&archivo);
                 }
             }
+            icono::CLONADA.store(ventana, Relaxed);
+            web::cerrar(ventana);
             let ruta = viendo(&video, &tema);
-            icono::avisar_si(diseno::guardar_ultimo(ruta.as_deref(), icono::DATOS.load(Relaxed)));
+            if ventana == 0 {
+                // una ventana no se recuerda: al arrancar vuelve lo de antes
+                icono::avisar_si(diseno::guardar_ultimo(ruta.as_deref(), icono::DATOS.load(Relaxed)));
+            }
             icono::ESTADO.lock().unwrap().actual = ruta;
             pantalla = None; // al conectar de nuevo, la pantalla para lo que tuviera puesto
             lectura = None;
@@ -810,6 +815,50 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                 esperar(&mut pantalla, e);
             }
         }
+        let clonada = HWND(icono::CLONADA.load(Relaxed) as _);
+        if !clonada.is_invalid() {
+            if !unsafe { IsWindow(Some(clonada)) }.as_bool() {
+                icono::CLONADA.store(0, Relaxed); // se cerró: vuelve el panel
+                continue;
+            }
+            let giro = capa.diseno.giro;
+            if captura.as_ref().is_some_and(|c| c.0 != clonada) {
+                captura = None; // la de antes se cierra primero
+            }
+            let r = match &mut captura {
+                Some(c) => c.1.imagen(if giro % 2 == 0 { (ANCHO, ALTO) } else { (ALTO, ANCHO) }, web::barra(clonada)),
+                None => Captura::new(clonada).map(|c| {
+                    captura = Some((clonada, c));
+                    None
+                }),
+            };
+            let img = match r {
+                Ok(i) => i,
+                Err(e) => {
+                    icono::avisar(&trf!("No se puede copiar esa ventana: {}", "That window cannot be mirrored: {}", e.message()));
+                    icono::CLONADA.store(0, Relaxed);
+                    continue;
+                }
+            };
+            // sin cambios, o minimizada, se queda lo último que se vio
+            if let Some(img) = img {
+                let actual = girar(img, giro);
+                match enviar(&mut pantalla, &anterior, &actual) {
+                    Ok(n) => {
+                        icono::FALLOS.store(0, Relaxed);
+                        enviados += n;
+                    }
+                    Err(e) => {
+                        captura = None; // al volver hace falta una imagen, aunque la ventana no cambie
+                        esperar(&mut pantalla, e);
+                    }
+                }
+                anterior = actual;
+            }
+            sleep(Duration::from_millis(50));
+            continue;
+        }
+        captura = None;
         if lectura.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             lectura = Some(Instant::now());
             let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA] && v.tema.is_none());
@@ -817,7 +866,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
             datos = {
                 let puesto = tema.as_ref().map(|t| &t.1).or(video.as_ref().and_then(|v| v.tema.as_ref()));
                 // solo se pregunta por el tiempo si se va a ver
-                let tiempo = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[diseno::TIEMPO]);
+                let tiempo = video.as_ref().map_or(capa.diseno.visibles[diseno::TIEMPO], |v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[diseno::TIEMPO]);
                 lector.leer(puesto.map_or(medidas::VISTOS.load(Relaxed) | (tiempo as u64) << medidas::TIEMPO, |t| t.vistos))
             };
             if let Some(t) = tema.as_mut().map(|t| &mut t.1).or(video.as_mut().and_then(|v| v.tema.as_mut())) {
@@ -851,7 +900,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         let ahora = unsafe { GetLocalTime() };
         let actual = match &tema {
             Some((nombre, t)) => girar(t.dibujar(&ahora, &datos), t.giro(diseno::leer(nombre).giro)),
-            None => dibujar(&ahora, musica.as_ref(), &datos, &capa),
+            None => capa.dibujar(&ahora, &datos, musica.as_ref()),
         };
         if let Some(ruta) = imagen {
             actual.save(ruta)?;
@@ -867,6 +916,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         anterior = actual;
         sleep(pausa(200, tema.is_none()));
     }
+    web::cerrar(0);
     println!("Panel cerrado: {enviados} actualizaciones en {:.0} s", inicio.elapsed().as_secs_f64());
     Ok(())
 }
@@ -898,13 +948,14 @@ mod tests {
             // la zona opaca es justo la carátula
             let (a, b, c, d) = encima.opaca;
             assert!((a..c).all(|x| (b..d).all(|y| *img.get_pixel(x, y) == CARRIL)), "giro {giro}");
-            // en el panel, la música no pisa la hora ni los datos
-            let panel = dibujar(&ahora, Some(&m), &medidas::ejemplo(medidas::DE_SERIE), &capa);
-            assert_eq!(panel.dimensions(), (ANCHO, ALTO));
-            for (a, b, c, d) in capa.diseno.encima(false, false).zonas {
-                assert!((a..c).all(|x| (b..d).all(|y| panel.get_pixel(x, y) == img.get_pixel(x, y))), "giro {giro}");
+            // en el panel hay algo en los cuatro recuadros aunque no suene nada, y ninguno si se quitan
+            let panel = |visibles| Capa::new(Diseno::del_panel(&serde_json::Value::Null, Some(giro), Some(visibles), true)).unwrap();
+            let (capa, vacio) = (panel([true; 4]), panel([false; 4]).dibujar(&ahora, &datos, Some(&m)));
+            for (caja, (a, b, c, d)) in capa.diseno.encima(true, true).zonas.into_iter().enumerate() {
+                let img = capa.dibujar(&ahora, &datos, None);
+                assert!((a..c).any(|x| (b..d).any(|y| *img.get_pixel(x, y) != FONDO)), "giro {giro}, caja {caja}");
             }
-            assert!(panel.pixels().filter(|p| **p == CARRIL).count() > 340 * 340, "giro {giro}");
+            assert!(vacio.dimensions() == (ANCHO, ALTO) && vacio.pixels().all(|p| *p == FONDO));
         }
     }
 
@@ -914,9 +965,10 @@ mod tests {
     fn ver_el_tiempo() {
         let salida = std::path::PathBuf::from(std::env::var_os("SALIDA").unwrap());
         for (giro, manana) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            let d = Diseno { vistos: medidas::DE_SERIE | manana << medidas::MANANA, ..Diseno::nuevo(giro) };
-            previa(d.clone(), None, true, true).unwrap().save(salida.join(format!("panel{giro}{manana}.png"))).unwrap();
-            previa(d, Some(RgbImage::from_pixel(16, 16, Rgb([90, 100, 120]))), true, true).unwrap().save(salida.join(format!("video{giro}{manana}.png"))).unwrap();
+            let vistos = medidas::DE_SERIE | manana << medidas::MANANA;
+            let d = Diseno { vistos, ..Diseno::nuevo(giro) };
+            Previa::new(Diseno { vistos, ..Diseno::del_panel(&serde_json::Value::Null, Some(giro), None, true) }, None, true, true).unwrap().dibujar().save(salida.join(format!("panel{giro}{manana}.png"))).unwrap();
+            Previa::new(d, Some(RgbImage::from_pixel(16, 16, Rgb([90, 100, 120]))), true, true).unwrap().dibujar().save(salida.join(format!("video{giro}{manana}.png"))).unwrap();
         }
         // cada cielo en una columna, y en cada fila 0,4 s después
         let mut cielos = RgbImage::from_pixel(1210, 480, FONDO);
@@ -927,6 +979,17 @@ mod tests {
         (0..4).for_each(|f| cielo::dibujar(&mut cielos, (1020.0, 60.0 + f as f32 * 120.0), 55.0, Claro, false, 1.0 + f as f32 * 0.4));
         (0..4).for_each(|f| cielo::dibujar(&mut cielos, (1140.0, 60.0 + f as f32 * 120.0), 55.0, Nubes, false, 1.0 + f as f32 * 0.4));
         cielos.save(salida.join("cielos.png")).unwrap();
+    }
+
+    #[test]
+    fn previa_que_se_mueve() {
+        let previa = |fondo: bool, encima, tiempo, visible| {
+            let mut d = Diseno::nuevo(0);
+            d.visibles[diseno::TIEMPO] = visible;
+            Previa::new(d, fondo.then(|| RgbImage::new(16, 16)), encima, tiempo).unwrap().se_mueve()
+        };
+        assert!(previa(false, false, true, true) && previa(true, true, true, true));
+        assert!(!previa(false, true, false, true) && !previa(true, false, true, true) && !previa(true, true, true, false));
     }
 
     #[test]

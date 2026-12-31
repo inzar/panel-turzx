@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Los datos del PC que se pueden enseñar, cuáles se han elegido y sus lecturas.
-use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
+use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, fps, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
 use crate::tiempo::{self, Cielo, Tiempo};
 use panel_turzx::idioma::{espanol, tr};
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 // El número de cada dato es su bit en lo que se guarda en el PC: no cambiar los que ya hay.
 pub const CPU: u32 = 0;
@@ -36,12 +36,16 @@ pub const BOMBA: u32 = 23;
 pub const TIEMPO: u32 = 24;
 /// No es un dato: si en el recuadro del tiempo sale también mañana.
 pub const MANANA: u32 = 25;
+pub const FPS: u32 = 26;
 /// Más la letra: C: es 34.
 pub const DISCOS: u32 = 32;
 
 pub const DE_SERIE: u64 = 1 << CPU | 1 << CPU_TEMP | 1 << GPU | 1 << GPU_TEMP | 1 << RAM;
 /// Lo cambia solo el hilo del panel.
 pub static VISTOS: AtomicU64 = AtomicU64::new(DE_SERIE);
+
+/// El disco del que se da la temperatura, y el que se ve en los temas que no dicen cuál. 2 es C:.
+pub static DISCO: AtomicU32 = AtomicU32::new(2);
 
 pub struct Dato {
     pub id: u32,
@@ -60,7 +64,7 @@ pub struct Dato {
 pub fn catalogo() -> &'static [u32] {
     static TODOS: OnceLock<Vec<u32>> = OnceLock::new();
     TODOS.get_or_init(|| {
-        let mut t = vec![CPU, CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA, GPU, GPU_TEMP, GPU_GHZ, GPU_W, GPU_V, GPU_VENT, GPU_VUELTAS, VRAM, RAM, RAM_GB, DISCO_TEMP];
+        let mut t = vec![CPU, CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA, GPU, GPU_TEMP, GPU_GHZ, GPU_W, GPU_V, GPU_VENT, GPU_VUELTAS, VRAM, FPS, RAM, RAM_GB, DISCO_TEMP];
         // shortcut: un disco que se conecte después no sale hasta reiniciar el programa
         t.extend(discos().map(|d| DISCOS + d));
         t.extend([BAJADA, SUBIDA, VOLUMEN]);
@@ -81,7 +85,7 @@ pub fn hueco(vistos: u64) -> (usize, f64) {
     (elegidos(vistos).count().max(1), if esta(vistos, BAJADA) || esta(vistos, SUBIDA) { 370.0 } else { 312.0 })
 }
 
-fn letra(id: u32) -> char {
+pub fn letra(id: u32) -> char {
     (b'A' + (id - DISCOS) as u8) as char
 }
 
@@ -104,6 +108,7 @@ pub fn etiqueta(id: u32) -> String {
         BOMBA => tr("Bomba de agua", "Water pump"),
         GPU_V => tr("Gráfica: voltaje", "GPU: voltage"),
         GPU_VUELTAS => tr("Gráfica: vueltas", "GPU: fan speed"),
+        FPS => tr("FPS del juego", "Game FPS"),
         RAM_GB => tr("RAM en GB", "RAM in GB"),
         DISCO_TEMP => tr("Disco: temperatura", "Disk: temperature"),
         BAJADA => tr("Internet: bajada", "Network: download"),
@@ -152,6 +157,7 @@ fn dato(id: u32, valor: Option<f64>) -> Dato {
         CPU_VENT => (tr("RPM CPU", "CPU RPM"), "rpm", 3000.0, nunca),
         GPU_VUELTAS => (tr("RPM GPU", "GPU RPM"), "rpm", 3000.0, nunca),
         BOMBA => (tr("BOMBA", "PUMP"), "rpm", 3000.0, nunca),
+        FPS => ("FPS", "rpm", 240.0, nunca), // sin unidad, como las vueltas
         DISCO_TEMP => (tr("T. DISCO", "DISK T."), "°C", 100.0, 70.0),
         _ => (tr("DISCO", "DISK"), "%", 100.0, 90.0),
     };
@@ -209,6 +215,7 @@ pub fn ejemplo(vistos: u64) -> Vec<Dato> {
                 GPU_V => 0.85,
                 CPU_VENT | GPU_VUELTAS | BOMBA => 1150.0,
                 DISCO_TEMP => 41.0,
+                FPS => 144.0,
                 TIEMPO => return con_cielo(Tiempo { grados: 21.0, cielo: Cielo::Claro, de_dia: true, hoy: (12.0, 28.0), manana: (Cielo::Lluvia, 11.0, 19.0) }),
                 _ => 48.0,
             };
@@ -234,10 +241,14 @@ impl Lector {
 
     /// Los que se piden. Solo consulta lo que hace falta.
     pub fn leer(&mut self, vistos: u64) -> Vec<Dato> {
-        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA].iter().any(|&id| esta(vistos, id)).then(Sensores::leer).flatten();
+        let pide = |ids: &[u32]| ids.iter().any(|&id| esta(vistos, id));
+        let otra = self.gpu.is_none() && pide(&[GPU, GPU_TEMP, GPU_GHZ, GPU_W, GPU_V, GPU_VENT, GPU_VUELTAS, VRAM, VRAM_MB]);
+        let sensores = (otra || pide(&[CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA])).then(Sensores::leer).flatten();
         let sensor = |tipo: &str, nombre: &str| sensores.as_ref()?.valor(tipo, nombre);
-        let gpu = self.gpu.as_ref().map(Radeon::leer).unwrap_or_default();
-        let vram = self.gpu.as_ref().and_then(Radeon::memoria);
+        let (gpu, vram) = match &self.gpu {
+            Some(r) => (r.leer(), r.memoria()),
+            None => sensores.as_ref().map(Sensores::gpu).unwrap_or_default(),
+        };
         let (uso, red, ram) = (self.cpu.leer(), self.red.leer(), ram());
         elegidos(vistos)
             .map(|id| {
@@ -265,7 +276,8 @@ impl Lector {
                     CPU_VENT => sensores.as_ref().and_then(Sensores::ventilador),
                     GPU_VUELTAS => gpu.vueltas,
                     BOMBA => sensores.as_ref().and_then(Sensores::bomba),
-                    DISCO_TEMP => temperatura_disco(),
+                    FPS => fps(),
+                    DISCO_TEMP => temperatura_disco(letra(DISCOS + DISCO.load(Relaxed))),
                     TIEMPO => match tiempo::leer() {
                         Some(t) => return con_cielo(t),
                         None => None,
@@ -286,7 +298,7 @@ mod tests {
     #[test]
     fn el_nombre_no_pisa_el_valor() {
         let l = Letras::new(1.0).unwrap();
-        for id in (CPU..TIEMPO).chain([DISCOS + 22]) {
+        for id in (CPU..TIEMPO).chain([FPS, DISCOS + 22]) {
             let peores: &[f64] = match id {
                 CPU_GHZ | GPU_GHZ => &[5.7, 0.888],
                 CPU_W | GPU_W => &[450.0],

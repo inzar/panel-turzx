@@ -2,23 +2,23 @@
 
 Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL-3.0-or-later), sin garantía.
 
-**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y lo vamos a
-comunicar a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
+**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y ya se lo
+hemos comunicado a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
 
 **Novedades:**
 
-- **Pase de fotos más completo:** ordenar arrastrando las miniaturas, quitar y añadir fotos, GIF que se mueven y fotos HEIC del
-  iPhone.
-- **El tiempo que hace:** tiene su propio recuadro, con un dibujo animado, la mínima y la máxima y, si quieres, mañana. Escribe en los ajustes ciudad, región, país. Viene de open-meteo.com; solo se
-  le manda la ciudad.
-- **Más datos del PC:** voltajes, vueltas de los ventiladores, bomba de agua, RAM en GB y temperatura del disco.
-- **Temas del programa original más fieles:** gráficas, agujas, el tiempo, y barras a trozos, con degradado y con contorno.
-- **Cancelar también la subida** de un vídeo, no solo la conversión.
-- **Botón «Ubicación…»:** dice dónde está guardado cada tema, vídeo o pase.
+- **Panel a tu gusto:** los recuadros del panel se mueven, se estiran y se quitan, como los de los vídeos. **Restablecer recuadros** los
+  devuelve a su sitio.
+- **Página web en la pantalla:** escribe la dirección en los ajustes. Necesita Microsoft Edge.
+- **Clonar ventana:** en el menú del icono, copia en la pantalla una ventana abierta.
+- **FPS del juego,** en el panel y en los temas. Necesita RivaTuner Statistics Server abierto.
+- **Elegir el disco** que enseñan los temas y del que sale la temperatura.
+- **Gráficas NVIDIA e Intel,** con LibreHardwareMonitor. **Sin probar:** no tenemos ninguna. Si tienes una, cuéntanos cómo va.
+- **Vistas previas animadas** en los ajustes y en el editor.
 
 Los pases necesitan ffmpeg, como los vídeos. Las HEIC necesitan además las extensiones HEIF y HEVC de Microsoft Store.
 
-Los datos de la gráfica son solo para AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
+Los datos de la gráfica se han probado con una AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
 
 **Para qué pantalla es:** solo la de 8,8" (1920x480). Está probado con una única pantalla, `chs_88inch.dev1_rom1.90`. No tenemos otros modelos, así que no podemos probarlos: los de otros tamaños no están soportados, y una de 8,8" con otra versión interna podría fallar.
 
@@ -36,23 +36,23 @@ Para añadir vídeos hace falta ffmpeg. En una ventana de Terminal: `winget inst
 
 Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-or-later), with no warranty.
 
-**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and will report it
+**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and have reported it
 to Kaspersky. The code is public and the file is built on GitHub. If you are not convinced, do not install it, or build it yourself.
 
 **What is new:**
 
-- **A more complete photo slideshow:** reorder by dragging the thumbnails, remove and add photos, moving GIFs and iPhone HEIC
-  photos.
-- **The weather:** it has its own box, with an animated drawing, the low and high and, if you like, tomorrow. Type city, region, country in the settings. It comes from open-meteo.com; only the city
-  is sent.
-- **More PC stats:** voltages, fan speeds, water pump, RAM in GB and disk temperature.
-- **Themes from the original program look closer to it:** charts, hands, the weather, and segmented, gradient and outlined bars.
-- **Uploads can be cancelled too**, not just conversions.
-- **“Location…” button:** tells you where each theme, video or slideshow is stored.
+- **Arrange the panel your way:** its boxes can be moved, stretched and removed, like the ones on videos. **Reset boxes** puts them
+  back in place.
+- **Web page on the screen:** type the address in the settings. Needs Microsoft Edge.
+- **Mirror a window:** the tray menu copies an open window to the screen.
+- **Game FPS,** on the panel and in themes. Needs RivaTuner Statistics Server running.
+- **Choose the disk** shown by themes and used for the temperature.
+- **NVIDIA and Intel graphics cards,** through LibreHardwareMonitor. **Untested:** we do not have one. If you do, tell us how it goes.
+- **Animated previews** in the settings and the editor.
 
 Slideshows need ffmpeg, like videos. HEIC photos also need the HEIF and HEVC extensions from the Microsoft Store.
 
-GPU stats are for AMD only. CPU stats other than usage need LibreHardwareMonitor and have been tested with a Ryzen.
+GPU stats have been tested with an AMD card. CPU stats other than usage need LibreHardwareMonitor and have been tested with a Ryzen.
 
 **Which screen it is for:** only the 8.8" one (1920x480). It has been tested with a single unit, `chs_88inch.dev1_rom1.90`. We do not have any other models, so we cannot test them: other sizes are not supported, and an 8.8" screen with a different firmware version might fail.
 

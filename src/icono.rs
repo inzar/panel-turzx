@@ -5,6 +5,7 @@ use crate::recorte::{self, Eleccion};
 use crate::{ajustes, tema};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
+use panel_turzx::ventana::ventanas;
 use panel_turzx::video::{ENTRE_FOTOS, convertir, convertir_fotos, es_foto, fotos, juntar, nombre_seguro};
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
@@ -26,15 +27,15 @@ pub enum Pedido {
     Panel,
     /// Ruta de un vídeo en la pantalla, o nombre de un tema.
     Ver(String),
-    /// Se ha cambiado la postura del panel.
-    Girar,
+    /// Copiar en la pantalla esta ventana del PC (su HWND) hasta que se cierre.
+    Clonar(isize),
     /// Poner o quitar la información sobre el vídeo.
     Datos,
     /// Los datos del PC que se ven.
     Medidas(u64),
     /// Ruta en la pantalla.
     Borrar(String),
-    /// Se ha cambiado dónde van la información de este vídeo.
+    /// Se ha cambiado la postura o los recuadros de este vídeo, o del panel (diseno::PANEL).
     Colocado(String),
     /// Archivo ya convertido, que se borra al subirlo, su nombre y lo que se eligió para él.
     Subir(PathBuf, String, Eleccion),
@@ -49,6 +50,10 @@ pub struct Estado {
 }
 
 pub static ESTADO: Mutex<Estado> = Mutex::new(Estado { videos: Vec::new(), actual: None });
+/// La ventana que se está copiando; 0 = ninguna.
+pub static CLONADA: AtomicIsize = AtomicIsize::new(0);
+/// Las del último menú abierto, en el mismo orden.
+static ABIERTAS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// Si se ven la información sobre el vídeo.
 pub static DATOS: AtomicBool = AtomicBool::new(true);
 static PEDIDOS: OnceLock<Sender<Pedido>> = OnceLock::new();
@@ -70,6 +75,7 @@ const AJUSTES: usize = 4;
 const PARAR: usize = 5;
 const PRIMERO: usize = 100;
 const TEMAS: usize = 10_000;
+const VENTANAS: usize = 20_000;
 
 /// Una pantalla ancha con tres barras.
 fn dibujo() -> Result<HICON> {
@@ -325,16 +331,17 @@ pub fn acabar(listo: &Path) {
     ANADIENDO.store(false, Relaxed);
 }
 
-/// Guarda dónde van los recuadros de un vídeo que ya está en la pantalla.
+/// Guarda dónde van los recuadros del panel o de un vídeo que ya está en la pantalla.
 fn recolocar(ruta: String, d: Diseno) {
     // la postura puede haber cambiado con la ventana abierta
-    match diseno::guardar(&ruta, Some(&d.con_giro(diseno::leer(&ruta).giro))) {
+    let d = if ruta == diseno::PANEL { d } else { d.con_giro(diseno::leer(&ruta).giro) };
+    match diseno::guardar(&ruta, Some(&d)) {
         Ok(()) => pedir(Pedido::Colocado(ruta)),
         Err(e) => avisar(&e.to_string()),
     }
 }
 
-/// Abre la ventana para editar un pase, o los recuadros de un vídeo guardado, se esté viendo o no. El título dice cuál es.
+/// Abre la ventana para editar un pase, o los recuadros del panel o de un vídeo guardado, se esté viendo o no. El título dice cuál es.
 pub fn editar(ruta: String) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
@@ -432,8 +439,8 @@ fn estan(origen: &str) -> bool {
 /// Cambia la postura del panel y, si se dice uno, de ese vídeo. De horizontal a vertical hace falta otro archivo, porque se
 /// ve otra parte: se usa el que ya haya o se prepara.
 pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
-    match diseno::guardar(diseno::PANEL, Some(&Diseno::nuevo(giro))) {
-        Ok(()) => pedir(Pedido::Girar),
+    match diseno::girar_panel(giro) {
+        Ok(()) => pedir(Pedido::Colocado(diseno::PANEL.into())),
         Err(e) => return avisar(&e.to_string()),
     }
     let Some(ruta) = video else { return };
@@ -511,7 +518,7 @@ fn menu(hwnd: HWND) -> Result<()> {
         {
             // soltarlo antes de abrir el menú: el hilo del panel también lo usa
             let e = ESTADO.lock().unwrap();
-            AppendMenuW(m, marca(e.actual.is_none()), PANEL, w!("Panel"))?;
+            AppendMenuW(m, marca(e.actual.is_none() && CLONADA.load(Relaxed) == 0), PANEL, w!("Panel"))?;
             if !e.videos.is_empty() {
                 let videos = CreatePopupMenu()?;
                 for (i, v) in e.videos.iter().enumerate() {
@@ -530,6 +537,14 @@ fn menu(hwnd: HWND) -> Result<()> {
                 AppendMenuW(m, MF_POPUP | marca(si), temas.0 as usize, &HSTRING::from(tr("Tema", "Theme")))?;
             }
         }
+        let abiertas: Vec<_> = ventanas()?.into_iter().filter(|(_, t)| t != "Program Manager").collect();
+        let (clonar, elegida) = (CreatePopupMenu()?, CLONADA.load(Relaxed));
+        for (i, (h, titulo)) in abiertas.iter().enumerate() {
+            let titulo = titulo.chars().take(60).collect::<String>().replace('&', "&&");
+            AppendMenuW(clonar, marca(h.0 as isize == elegida), VENTANAS + i, &HSTRING::from(titulo))?;
+        }
+        *ABIERTAS.lock().unwrap() = abiertas.iter().map(|v| v.0.0 as isize).collect();
+        AppendMenuW(m, MF_POPUP | marca(elegida != 0), clonar.0 as usize, &HSTRING::from(tr("Clonar ventana", "Mirror a window")))?;
         AppendMenuW(m, MF_SEPARATOR, 0, None)?;
         let (ocupado, progreso, convierte) = ocupado();
         if ocupado {
@@ -569,6 +584,12 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             ANADIR => anadir(hwnd),
             AJUSTES => abrir_ajustes(),
             PARAR => parar(),
+            n if n >= VENTANAS => {
+                let v = ABIERTAS.lock().unwrap().get(n - VENTANAS).copied();
+                if let Some(v) = v {
+                    pedir(Pedido::Clonar(v));
+                }
+            }
             n if n >= TEMAS => {
                 if let Some(t) = tema::lista().into_iter().nth(n - TEMAS) {
                     pedir(Pedido::Ver(t));

@@ -39,7 +39,9 @@ identifica como `chs_88inch.dev1_rom1.90`.
 | [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio | Compilar el programa tú mismo | No, si lo descargas |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Añadir vídeos | Solo para vídeos |
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | Temperatura, frecuencia y consumo de la CPU (Ryzen). Abierto como administrador y con su servidor web en el puerto 8085 | No |
-| Gráfica AMD con su controlador | Los datos de la GPU | No |
+| Gráfica AMD con su controlador | Los datos de la GPU. Las NVIDIA e Intel se leen con LibreHardwareMonitor, **sin probar**: no tenemos ninguna | No |
+| [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) | Los FPS del juego. Abierto mientras juegas | No |
+| Microsoft Edge | Ver páginas web | No |
 | Tarjeta microSD en la pantalla | Guardar más vídeos: sin ella caben unos 68 MB | No |
 
 Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
@@ -53,8 +55,8 @@ Si falta algo opcional, el resto funciona igual y ese dato se ve como "—".
 Windows puede avisar de que no conoce el programa, porque no va firmado: *Más información → Ejecutar de todas formas*.
 Para que se abra al iniciar sesión, pon un acceso directo en la carpeta que abre `Win+R` → `shell:startup`.
 
-**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y lo vamos a
-comunicar a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
+**Aviso sobre Kaspersky:** puede marcar el programa como sospechoso y borrarlo. Creemos que es una falsa alarma y ya se lo
+hemos comunicado a Kaspersky. El código es público y el archivo se compila en GitHub. Si no te convence, no lo instales, o compílalo tú.
 
 ### Compilarlo tú
 
@@ -69,7 +71,7 @@ Queda en `target\release\panel-turzx.exe`.
 ## Usar
 
 Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedaría; en la pantalla no cambia hasta pulsar
-**Aplicar**. Con el botón derecho sale un menú corto para cambiar de vídeo o salir.
+**Aplicar**. Con el botón derecho sale un menú corto para cambiar de vídeo, clonar una ventana o salir.
 Al volver a abrirse, el programa sigue con lo último que se veía.
 
 - **Qué se ve:** el panel, un vídeo o un tema. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
@@ -80,11 +82,16 @@ Al volver a abrirse, el programa sigue con lo último que se veía.
   pantalla, donde Windows no puede entrar, así que abre la del archivo original.
 - **Sobre el vídeo:** si se ve la hora, los datos y la música.
 - **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
+- **Disco:** de cuál es la temperatura, y el que enseñan los temas que no dicen la letra.
+- **Página web:** se abre en una ventana aparte de Edge, sin tus cuentas ni extensiones, y se copia en la pantalla aunque otra la
+  tape. No la minimices; se cierra al elegir otra cosa.
+- **Clonar ventana** (menú del icono): copia una ventana abierta hasta que se cierre. Si otra la tapa del todo, los navegadores dejan de
+  moverse, y si se minimiza se queda la última imagen.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.
 - **Postura:** horizontal, vertical y las dos al revés. Un vídeo se pone del revés al momento, con el mismo archivo; para
   pasarlo de horizontal a vertical hace falta otro, porque se ve otra parte de la imagen.
 
-En el editor, los recuadros se alinean solos; con Mayús se mueven libres.
+En el editor, los recuadros se alinean solos; con Mayús se mueven libres. También sirve para el panel, que guarda una colocación para cada postura. **Restablecer recuadros** los devuelve a su sitio.
 
 Los ajustes se guardan en `%LOCALAPPDATA%\panel-turzx`, y los temas en su carpeta `temas`. Esos `.turtheme` ya lo llevan todo
 dentro: se pueden copiar a otro PC y añadirlos allí sin más archivos.
@@ -95,7 +102,7 @@ variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
 ## Límites conocidos
 
 - Mientras sube un vídeo, la pantalla se queda quieta. Se puede cancelar; tarda hasta unos 15 segundos en soltarse.
-- En los temas, los FPS salen como «--». El ventilador de la CPU y la bomba de agua necesitan activar la placa
+- Sin RivaTuner abierto, los FPS salen como «—». El ventilador de la CPU y la bomba de agua necesitan activar la placa
   base en LibreHardwareMonitor (*File → Hardware → Motherboard*), y la temperatura del disco, que sea NVMe.
 - De los temas aún no se ven algunas animaciones; al añadir uno se avisa de lo que
   falta. Los temas y sus letras no vienen con el programa: son de sus autores.

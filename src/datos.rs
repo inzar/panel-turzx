@@ -13,7 +13,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Estado,
 };
 use windows::Storage::Streams::{Buffer, DataReader, IRandomAccessStreamReference, InputStreamOptions};
-use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender};
@@ -23,8 +23,10 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUs
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Memory::{FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery};
+use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{HSTRING, s, w};
 
 /// Uso de CPU entre una llamada y la siguiente.
@@ -98,10 +100,9 @@ fn sin_adornos(nombre: &str) -> String {
     n.split_whitespace().filter(|p| !sobra(p)).collect::<Vec<_>>().join(" ")
 }
 
-/// Temperatura del disco de Windows. Solo los NVMe la dan sin ser administrador.
-pub fn temperatura_disco() -> Option<f64> {
-    let letra = std::env::var("SystemDrive").ok()?;
-    let disco = OpenOptions::new().access_mode(0).share_mode(3).open(format!("\\\\.\\{letra}")).ok()?;
+/// Solo los NVMe la dan sin ser administrador.
+pub fn temperatura_disco(letra: char) -> Option<f64> {
+    let disco = OpenOptions::new().access_mode(0).share_mode(3).open(format!("\\\\.\\{letra}:")).ok()?;
     // STORAGE_PROPERTY_QUERY con STORAGE_PROTOCOL_SPECIFIC_DATA: el informe de salud de NVMe, de 512 bytes
     let mut d = [0u8; 8 + 40 + 512];
     for (i, v) in [50u32, 0, 3, 2, 2, 0, 40, 512].into_iter().enumerate() {
@@ -234,10 +235,78 @@ impl Sensores {
     }
 }
 
-/// El primer sensor que cumpla, por su identificador y su nombre.
+impl Sensores {
+    /// La gráfica, y su memoria ocupada en % y en MB. Para las que no son AMD, que se leen sin LibreHardwareMonitor.
+    pub fn gpu(&self) -> (Gpu, Option<(f64, f64)>) {
+        // las dedicadas primero: un portátil puede tener también la integrada
+        for marca in ["/gpu-nvidia/", "/gpu-intel/", "/gpu-amd/", "/gpu-intel-integrated/"] {
+            let v = |tipo: &str, nombres: &[&str]| {
+                nombres.iter().find_map(|&n| buscar(&self.0, &|id, t| id.starts_with(marca) && id.contains(tipo) && t.starts_with(n)))
+            };
+            let g = Gpu {
+                uso: v("/load/", &["GPU Core", "D3D 3D"]),
+                temp: v("/temperature/", &["GPU Core"]),
+                mhz: v("/clock/", &["GPU Core"]),
+                vatios: v("/power/", &["GPU Package", "GPU Power"]),
+                ventilador: v("/control/", &["GPU Fan"]),
+                vueltas: v("/fan/", &["GPU"]),
+                voltios: v("/voltage/", &["GPU Core"]),
+            };
+            if g.uso.or(g.temp).is_some() {
+                let mb = |n| v("data/", &[n]);
+                let usada = mb("GPU Memory Used");
+                return (g, usada.zip(mb("GPU Memory Total")).filter(|m| m.1 > 0.0).map(|(u, t)| (100.0 * u / t, u)));
+            }
+        }
+        Default::default()
+    }
+}
+
+/// Imágenes por segundo del juego que está delante o, si no, del último que ha dibujado. Los mide RivaTuner (RTSS).
+pub fn fps() -> Option<f64> {
+    unsafe {
+        let m = OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")).ok()?; // no existe si no está abierto
+        let vista = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(m);
+        let base = vista.Value as *const u8;
+        if base.is_null() {
+            return None;
+        }
+        let mut zona = MEMORY_BASIC_INFORMATION::default();
+        VirtualQuery(Some(base.cast()), &mut zona, size_of_val(&zona));
+        // RivaTuner escribe a la vez, de ahí el volatile
+        let leer = |p: usize| (p % 4 == 0 && p.checked_add(4)? <= zona.RegionSize).then(|| base.add(p).cast::<u32>().read_volatile());
+        let mut delante = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut delante));
+        let v = fps_de(&leer, delante, GetTickCount());
+        let _ = UnmapViewOfFile(vista);
+        v
+    }
+}
+
+/// `leer` da el número de 32 bits que hay en esa posición de RTSS_SHARED_MEMORY, versión 2.
+fn fps_de(leer: &dyn Fn(usize) -> Option<u32>, delante: u32, ahora: u32) -> Option<f64> {
+    if leer(0)? != u32::from_be_bytes(*b"RTSS") || leer(4)? >> 16 != 2 {
+        return None;
+    }
+    let (largo, inicio, cuantos) = (leer(8)? as usize, leer(12)? as usize, leer(16)?.min(4096) as usize);
+    (0..cuantos)
+        .filter_map(|i| {
+            let e = inicio + i * largo; // proceso, nombre de 260 letras, avisos, desde, hasta e imágenes
+            let (pid, t0, t1, n) = (leer(e)?, leer(e + 268)?, leer(e + 272)?, leer(e + 276)?);
+            let hace = ahora.wrapping_sub(t1) as i32; // un juego cerrado o en pausa deja lo último que midió
+            (pid != 0 && t0 != 0 && t1 > t0 && hace < 2000).then(|| ((pid == delante, t1), 1e3 * n as f64 / (t1 - t0) as f64))
+        })
+        .max_by_key(|v| v.0)
+        .map(|v| v.1)
+}
+
+/// El primer sensor que cumpla, por su identificador y su nombre. Los GB, en MB.
 fn buscar(nodo: &serde_json::Value, es: &dyn Fn(&str, &str) -> bool) -> Option<f64> {
     if nodo["SensorId"].as_str().is_some_and(|id| es(id, nodo["Text"].as_str().unwrap_or_default())) {
-        return nodo["Value"].as_str()?.split_whitespace().next()?.replace(',', ".").parse().ok();
+        let texto = nodo["Value"].as_str()?;
+        let v: f64 = texto.split_whitespace().next()?.replace(',', ".").parse().ok()?;
+        return Some(if texto.ends_with("GB") { v * 1024.0 } else { v });
     }
     nodo["Children"].as_array()?.iter().find_map(|n| buscar(n, es))
 }
@@ -352,6 +421,46 @@ pub fn que_suena(gestor: &Sesiones) -> windows::core::Result<Musica> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otras_graficas() {
+        // nombres y unidades como los escribe LibreHardwareMonitor
+        let s = |lista: &[(&str, &str, &str)]| {
+            let hijos: Vec<_> = lista.iter().map(|(id, t, v)| serde_json::json!({ "SensorId": id, "Text": t, "Value": v, "Children": [] })).collect();
+            Sensores(serde_json::json!({ "Text": "Sensor", "Children": hijos }))
+        };
+        let intel = ("/gpu-intel-integrated/x/load/0", "D3D 3D", "7,0 %");
+        let (g, m) = s(&[
+            intel, ("/gpu-nvidia/0/temperature/0", "GPU Core", "55,0 °C"), ("/gpu-nvidia/0/clock/0", "GPU Core", "2520,0 MHz"),
+            ("/gpu-nvidia/0/load/3", "GPU Power", "61,0 %"), ("/gpu-nvidia/0/load/0", "GPU Core", "42,0 %"), ("/gpu-nvidia/0/power/0", "GPU Package", "180,5 W"),
+            ("/gpu-nvidia/0/fan/1", "GPU Fan 1", "1200 RPM"), ("/gpu-nvidia/0/control/1", "GPU Fan 1", "38,0 %"),
+            ("/gpu-nvidia/0/data/1", "GPU Memory Used", "3,0 GB"), ("/gpu-nvidia/0/smalldata/2", "GPU Memory Total", "12288,0 MB"),
+        ])
+        .gpu();
+        assert_eq!((g.uso, g.temp, g.mhz, g.vatios), (Some(42.0), Some(55.0), Some(2520.0), Some(180.5)));
+        assert_eq!((g.vueltas, g.ventilador, g.voltios, m), (Some(1200.0), Some(38.0), None, Some((25.0, 3072.0))));
+        let (g, m) = s(&[intel]).gpu();
+        assert_eq!((g.uso, g.temp, m), (Some(7.0), None, None));
+        assert!(s(&[]).gpu().0.uso.is_none());
+    }
+
+    #[test]
+    fn imagenes_por_segundo() {
+        let mut m = vec![0u32; 300];
+        m[..5].copy_from_slice(&[0x52545353, 0x20015, 284, 64, 3]);
+        for (i, (pid, t0, t1, n)) in [(7, 9000, 10_000, 144), (8, 9500, 10_500, 60), (9, 1000, 2000, 30)].into_iter().enumerate() {
+            let e = 16 + i * 71;
+            (m[e], m[e + 67], m[e + 68], m[e + 69]) = (pid, t0, t1, n);
+        }
+        let de = |m: &[u32], delante, ahora| fps_de(&|p| m.get(p / 4).copied(), delante, ahora);
+        assert_eq!(de(&m, 7, 10_600), Some(144.0));
+        assert_eq!(de(&m, 9, 10_600), Some(60.0)); // el de delante está parado: el último que dibujó
+        assert_eq!(de(&m, 7, 60_000), None);
+        assert_eq!(de(&m[..20], 7, 10_600), None); // cortado
+        m[0] = 0xDEAD;
+        assert_eq!(de(&m, 7, 10_600), None);
+        fps(); // sin RivaTuner no falla
+    }
 
     #[test]
     fn nombres_y_ventiladores() {

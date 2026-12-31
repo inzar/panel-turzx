@@ -5,7 +5,7 @@ use crate::diseno::{self, Diseno};
 use crate::icono::{self, Pedido};
 use crate::recorte::{escala_windows, hijo, volcar};
 use crate::tema::{self, Tema};
-use crate::{medidas, previa, tiempo};
+use crate::{Previa, datos, medidas, tiempo, web};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
@@ -38,11 +38,16 @@ const APAGAR: i32 = 121;
 const DESDE: i32 = 122;
 const HASTA: i32 = 123;
 const CIUDAD: i32 = 124;
+const DISCO: i32 = 125;
+const WEB: i32 = 126;
+const ABRIR_WEB: i32 = 127;
 /// Más el número del dato.
 const MEDIDA: i32 = 200;
 
+/// Reloj que mueve el dibujo del tiempo.
+const ANIMAR: usize = 2;
 /// Lo que ocupan los controles, y los márgenes, sin contar la escala de Windows.
-const CONTROLES: (i32, i32) = (960, 372);
+const CONTROLES: (i32, i32) = (960, 436);
 const MARGEN: i32 = 16;
 /// SS_CENTER, que el crate windows trae en otro módulo.
 const CENTRADO: u32 = 1;
@@ -57,12 +62,14 @@ struct General {
     brillo: Brillo,
     /// La del tiempo que hace.
     ciudad: String,
+    /// 2 es C:.
+    disco: u32,
 }
 
 impl General {
     fn real() -> Self {
         let que = icono::ESTADO.lock().unwrap().actual.clone();
-        General { que, vistos: medidas::VISTOS.load(Relaxed), encima: icono::DATOS.load(Relaxed), brillo: brillo::actual(), ciudad: tiempo::ciudad() }
+        General { que, vistos: medidas::VISTOS.load(Relaxed), encima: icono::DATOS.load(Relaxed), brillo: brillo::actual(), ciudad: tiempo::ciudad(), disco: medidas::DISCO.load(Relaxed) }
     }
 }
 
@@ -87,6 +94,8 @@ struct Ajustes {
     visibles: [bool; 4],
     /// Hasta cuándo se espera a que lo aplicado sea verdad.
     espera: Option<Instant>,
+    /// De lo que sale `previa`; None si es un tema.
+    viva: Option<Previa>,
     previa: RgbImage,
     /// Falta convertir el vídeo para la postura elegida.
     falta: bool,
@@ -173,6 +182,9 @@ impl Ajustes {
         if e.brillo == self.real.brillo {
             e.brillo = real.brillo;
         }
+        if e.disco == self.real.disco {
+            e.disco = real.disco;
+        }
         self.real = real;
         true
     }
@@ -180,7 +192,7 @@ impl Ajustes {
     fn dibujar_previa(&mut self) {
         let e = &self.elegido;
         if e.que.as_deref().is_some_and(tema::es) {
-            self.falta = false;
+            (self.falta, self.viva) = (false, None);
             let ahora = unsafe { GetLocalTime() };
             let img = self.tema.as_ref().map(|t| t.dibujar(&ahora, &medidas::ejemplo(t.vistos)));
             return self.encoger(img.unwrap_or_default());
@@ -188,14 +200,18 @@ impl Ajustes {
         let version = e.que.as_ref().and_then(|v| diseno::version(&self.videos, v, self.giro));
         self.falta = e.que.is_some() && version.is_none();
         let archivo = version.or(e.que.clone());
-        let mut d = Diseno { vistos: e.vistos, ..guardado(&archivo).con_giro(self.giro) };
+        let mut d = match &archivo {
+            None => diseno::leer_panel(Some(self.giro), Some(self.visibles), !e.ciudad.is_empty()),
+            _ => guardado(&archivo).con_giro(self.giro),
+        };
+        d.vistos = e.vistos;
         let fondo = archivo.map(|v| {
             d.visibles = self.visibles;
             let liso = || RgbImage::from_pixel(16, 16, Rgb([90, 100, 120]));
             image::open(diseno::vista(&v)).map_or_else(|_| liso(), |i| i.into_rgb8())
         });
-        let img = previa(d, fondo, e.encima, !e.ciudad.is_empty()).unwrap_or_default(); // sin fuentes no habría panel
-        self.encoger(img);
+        self.viva = Previa::new(d, fondo, e.encima, !e.ciudad.is_empty()).ok(); // sin fuentes no habría panel
+        self.encoger(self.viva.as_ref().map(Previa::dibujar).unwrap_or_default());
     }
 
     fn encoger(&mut self, mut img: RgbImage) {
@@ -277,10 +293,12 @@ impl Ajustes {
         self.activar(ENCIMA, video);
         for i in 0..4 {
             self.marcar(VER + i, self.visibles[i as usize]);
-            self.activar(VER + i, video && e.encima);
+            self.activar(VER + i, e.que.is_none() || video && e.encima);
         }
         let nivel = e.brillo.nivel.and_then(|n| NIVELES.iter().position(|v| *v == n)).unwrap_or(usize::MAX);
         self.mandar(NIVEL, CB_SETCURSEL, nivel, 0);
+        let cual = datos::discos().position(|d| d == e.disco).unwrap_or(usize::MAX);
+        self.mandar(DISCO, CB_SETCURSEL, cual, 0);
         self.marcar(APAGAR, e.brillo.apagar);
         for (id, hora) in [(DESDE, e.brillo.desde), (HASTA, e.brillo.hasta)] {
             self.mandar(id, CB_SETCURSEL, hora as usize, 0);
@@ -296,7 +314,7 @@ impl Ajustes {
     fn informar(&self) {
         let (ocupado, progreso, convierte) = icono::ocupado();
         self.activar(ANADIR, !ocupado);
-        self.activar(RECUADROS, self.video().is_some() && !ocupado);
+        self.activar(RECUADROS, (self.elegido.que.is_none() || self.video().is_some()) && !ocupado);
         self.activar(BORRAR, self.elegido.que.is_some());
         self.activar(BORRAR_TODOS, self.videos.len() > 1);
         self.activar(IDOK.0, self.pendiente());
@@ -351,6 +369,7 @@ fn aplicar(hwnd: HWND) {
     }
     if e.ciudad != real.ciudad {
         icono::avisar_si(tiempo::cambiar(&e.ciudad));
+        icono::pedir(Pedido::Colocado(diseno::PANEL.into())); // con tiempo, la hora va más arriba
     }
     if e.vistos != real.vistos {
         icono::pedir(Pedido::Medidas(e.vistos));
@@ -359,10 +378,18 @@ fn aplicar(hwnd: HWND) {
         icono::pedir(Pedido::Datos);
     }
     let es_tema = e.que.as_deref().is_some_and(tema::es);
-    if let Some(v) = e.que.as_ref().filter(|_| visibles != d.visibles) {
-        d.visibles = visibles;
-        icono::avisar_si(diseno::guardar(v, Some(&d)));
-        icono::pedir(Pedido::Colocado(v.clone()));
+    if e.disco != real.disco {
+        medidas::DISCO.store(e.disco, Relaxed);
+        icono::avisar_si(diseno::guardar_disco(e.disco));
+        if let Some(t) = real.que.clone().filter(|q| tema::es(q) && e.que == real.que) {
+            icono::pedir(Pedido::Ver(t)); // el disco se mira al abrir el tema
+        }
+    }
+    if visibles != d.visibles {
+        let que = e.que.as_deref().unwrap_or(diseno::PANEL);
+        d = d.con_visibles(visibles);
+        icono::avisar_si(diseno::guardar(que, Some(&d)));
+        icono::pedir(Pedido::Colocado(que.into()));
     }
     if e.que != real.que {
         icono::pedir(e.que.clone().map_or(Pedido::Panel, Pedido::Ver));
@@ -397,12 +424,25 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             });
             let _ = EndPaint(hwnd, &p);
         },
+        WM_TIMER if wp.0 == ANIMAR => {
+            if unsafe { IsIconic(hwnd) }.as_bool() {
+                return LRESULT(0);
+            }
+            let sitio = con(|a| {
+                let img = a.viva.as_ref().filter(|v| v.se_mueve())?.dibujar();
+                a.encoger(img);
+                let (x, w, h) = (px(MARGEN), a.previa.width() as i32, a.previa.height() as i32);
+                Some(RECT { left: x, top: x, right: x + w, bottom: x + h })
+            });
+            if let Some(r) = sitio.flatten() {
+                let _ = unsafe { InvalidateRect(Some(hwnd), Some(&r), false) };
+            }
+        }
         WM_TIMER => {
             con(|a| if a.poner_al_dia() { a.refrescar() } else { a.informar() });
         }
         WM_COMMAND => {
             let (id, aviso) = ((wp.0 & 0xffff) as i32, (wp.0 >> 16) as u32);
-            let video = || con(|a| a.video()).flatten();
             match id {
                 LISTA if aviso == LBN_SELCHANGE => {
                     let i = elegido(LB_GETCURSEL);
@@ -430,8 +470,9 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 UBICACION => icono::ubicacion(hwnd, con(|a| a.elegido.que.clone()).flatten()),
                 BORRAR_TODOS => icono::borrar(hwnd, con(|a| a.videos.clone()).unwrap_or_default()),
                 RECUADROS => {
-                    if let Some(v) = video() {
-                        icono::editar(v);
+                    let que = con(|a| a.elegido.que.clone()).flatten().unwrap_or(diseno::PANEL.into());
+                    if !tema::es(&que) {
+                        icono::editar(que);
                     }
                 }
                 PARAR => icono::parar(),
@@ -457,6 +498,15 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                         a.informar();
                     });
+                }
+                DISCO if aviso == CBN_SELCHANGE => {
+                    let i = elegido(CB_GETCURSEL) as usize;
+                    cambiar(|a| a.elegido.disco = datos::discos().nth(i).unwrap_or(a.elegido.disco));
+                }
+                ABRIR_WEB => {
+                    let mut t = [0u16; 1000];
+                    let n = unsafe { GetDlgItem(Some(hwnd), WEB).map_or(0, |c| GetWindowTextW(c, &mut t)) } as usize;
+                    web::abrir(&String::from_utf16_lossy(&t[..n]));
                 }
                 APAGAR => cambiar(|a| a.elegido.brillo.apagar ^= true),
                 DESDE | HASTA if aviso == CBN_SELCHANGE => {
@@ -522,7 +572,7 @@ pub fn abrir() -> Result<()> {
         let (b, s) = (w!("BUTTON"), w!("STATIC"));
         let grupo = BS_GROUPBOX as u32;
 
-        nuevo(b, tr("Qué se ve", "What is shown"), grupo, -1, [0, 0, 300, 322])?;
+        nuevo(b, tr("Qué se ve", "What is shown"), grupo, -1, [0, 0, 300, 350])?;
         nuevo(w!("LISTBOX"), "", boton | WS_BORDER.0 | WS_VSCROLL.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, LISTA, [14, 24, 272, 138])?;
         nuevo(b, tr("Añadir vídeo o fotos…", "Add video or photos…"), boton, ANADIR, [14, 168, 164, 28])?;
         nuevo(b, tr("Añadir tema…", "Add theme…"), boton, ANADIR_TEMA, [184, 168, 102, 28])?;
@@ -533,17 +583,19 @@ pub fn abrir() -> Result<()> {
         nuevo(s, tr("Postura:", "Orientation:"), 0, -1, [14, 284, 80, 22])?;
         // el alto de las listas incluye lo desplegado
         let posturas = nuevo(w!("COMBOBOX"), "", lista, POSTURA, [100, 280, 186, 200])?;
+        nuevo(s, tr("Disco:", "Disk:"), 0, -1, [14, 316, 80, 22])?;
+        let unidades = nuevo(w!("COMBOBOX"), "", lista, DISCO, [100, 312, 186, 200])?;
 
-        nuevo(b, tr("Datos del PC", "PC stats"), grupo, -1, [316, 0, 364, 322])?;
+        nuevo(b, tr("Datos del PC", "PC stats"), grupo, -1, [316, 0, 364, 350])?;
         let filas = medidas::catalogo().len().div_ceil(2);
-        let paso = (290 / filas as i32).min(24); // con muchos discos, más juntos
+        let paso = (318 / filas as i32).min(24); // con muchos discos, más juntos
         for (i, &id) in medidas::catalogo().iter().enumerate() {
             let sitio = [330 + (i / filas) as i32 * 172, 24 + (i % filas) as i32 * paso, 168, paso.min(22)];
             nuevo(b, &medidas::etiqueta(id), casilla, MEDIDA + id as i32, sitio)?;
         }
 
-        nuevo(b, tr("Sobre el vídeo", "Over the video"), grupo, -1, [696, 0, 264, 108])?;
-        nuevo(b, tr("Mostrar información", "Show information"), casilla, ENCIMA, [710, 24, 236, 22])?;
+        nuevo(b, tr("Recuadros", "Boxes"), grupo, -1, [696, 0, 264, 108])?;
+        nuevo(b, tr("Mostrar sobre el vídeo", "Show over the video"), casilla, ENCIMA, [710, 24, 236, 22])?;
         for (i, nombre) in diseno::nombres().into_iter().enumerate() {
             nuevo(b, nombre, casilla, VER + i as i32, [730 + i as i32 % 2 * 110, 50 + i as i32 / 2 * 26, 104, 22])?;
         }
@@ -560,14 +612,22 @@ pub fn abrir() -> Result<()> {
         nuevo(w!("EDIT"), &tiempo::ciudad(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, CIUDAD, [710, 262, 236, 24])?;
         nuevo(b, tr("Mostrar también mañana", "Show tomorrow too"), casilla, MEDIDA + medidas::MANANA as i32, [710, 293, 236, 22])?;
 
-        nuevo(s, "", 0, AVISO, [0, 344, 560, 22])?;
-        nuevo(b, tr("Cancelar", "Cancel"), boton, PARAR, [566, 338, 150, 30])?;
-        nuevo(b, tr("Aplicar", "Apply"), boton | BS_DEFPUSHBUTTON as u32, IDOK.0, [732, 338, 110, 30])?;
-        nuevo(b, tr("Cerrar", "Close"), boton, IDCANCEL.0, [850, 338, 110, 30])?;
+        nuevo(s, tr("Página web:", "Web page:"), 0, -1, [0, 366, 84, 22])?;
+        nuevo(w!("EDIT"), &web::direccion(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, WEB, [88, 363, 592, 24])?;
+        nuevo(b, tr("Ver en la pantalla", "Show on the screen"), boton, ABRIR_WEB, [696, 361, 264, 28])?;
+
+        nuevo(s, "", 0, AVISO, [0, 408, 560, 22])?;
+        nuevo(b, tr("Cancelar", "Cancel"), boton, PARAR, [566, 402, 150, 30])?;
+        nuevo(b, tr("Aplicar", "Apply"), boton | BS_DEFPUSHBUTTON as u32, IDOK.0, [732, 402, 110, 30])?;
+        nuevo(b, tr("Cerrar", "Close"), boton, IDCANCEL.0, [850, 402, 110, 30])?;
 
         let anotar = |c: HWND, t: &str| SendMessageW(c, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(t).as_ptr() as isize)));
         for n in diseno::giros() {
             anotar(posturas, n);
+        }
+        for d in datos::discos() {
+            let l = medidas::letra(medidas::DISCOS + d);
+            anotar(unidades, &trf!("{l}: (temas y temperatura)", "{l}: (themes, temperature)"));
         }
         for n in NIVELES {
             anotar(niveles, &format!("{n} %"));
@@ -593,11 +653,13 @@ pub fn abrir() -> Result<()> {
             visibles: d.visibles,
             guardado: d,
             espera: None,
+            viva: None,
             previa: RgbImage::default(),
             falta: false,
         }));
         cambiar(|a| a.elegir(que));
         SetTimer(Some(hwnd), 1, 400, None);
+        SetTimer(Some(hwnd), ANIMAR, 100, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }

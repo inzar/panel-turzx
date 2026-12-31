@@ -41,7 +41,9 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 | [Rust](https://rustup.rs) and the Visual Studio C++ build tools | Building the program yourself | Not if you download it |
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Adding videos | Only for videos |
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature, clock and power (Ryzen). Run it as administrator with its web server on port 8085 | No |
-| AMD graphics card with its driver | GPU stats | No |
+| AMD graphics card with its driver | GPU stats. NVIDIA and Intel cards are read through LibreHardwareMonitor, **untested**: we do not have one | No |
+| [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) | Game FPS. Keep it open while you play | No |
+| Microsoft Edge | Showing web pages | No |
 | microSD card in the screen | Storing more videos: without it there is room for about 68 MB | No |
 
 If something optional is missing, everything else still works and that value is shown as "—".
@@ -55,7 +57,7 @@ If something optional is missing, everything else still works and that value is 
 Windows may warn that it does not recognise the program, because it is not signed: *More info → Run anyway*.
 To start it when you log in, put a shortcut in the folder opened by `Win+R` → `shell:startup`.
 
-**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and will report it
+**Note about Kaspersky:** it may flag the program as suspicious and delete it. We believe this is a false alarm and have reported it
 to Kaspersky. The code is public and the file is built on GitHub. If you are not convinced, do not install it, or build it yourself.
 
 ### Build it yourself
@@ -82,13 +84,18 @@ When it starts again, the program goes back to whatever was showing last.
   screen, which Windows cannot open, so it opens the folder of the original file.
 - **Over the video:** whether the clock, the stats and the music are shown.
 - **PC stats:** which ones are shown, on the panel and over the videos.
+- **Disk:** the one whose temperature is shown, and the one used by themes that do not name a letter.
+- **Web page:** opens in a separate Edge window, without your accounts or extensions, and is mirrored on the screen even when
+  another window covers it. Do not minimise it; it closes when you choose something else.
+- **Mirror a window** (tray menu): copies an open window until it is closed. Browsers stop updating when fully covered by another
+  window, and a minimised window keeps its last picture.
 - **Brightness:** how bright it is, and the hours when it turns itself off.
 - **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped
   instantly, using the same file; switching it between horizontal and vertical needs another one, because a different
   part of the picture is shown.
 - **Exit:** quit.
 
-In the editor, boxes snap into line by themselves; hold Shift to move them freely.
+In the editor, boxes snap into line by themselves; hold Shift to move them freely. It also works for the panel, which keeps one layout per orientation. **Reset boxes** puts them back in place.
 
 Settings are stored in `%LOCALAPPDATA%\panel-turzx`. Themes are in its `temas` folder. Those `.turtheme` files carry
 everything inside: copy them to another PC and add them there, with no other files.
@@ -98,7 +105,7 @@ To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` o
 ## Known limitations
 
 - The screen freezes while a video is uploading. You can cancel it; the screen takes up to about 15 seconds to let go.
-- In themes, FPS are shown as “--”. The CPU fan and the water pump need the motherboard enabled in
+- Without RivaTuner open, FPS are shown as “—”. The CPU fan and the water pump need the motherboard enabled in
   LibreHardwareMonitor (*File → Hardware → Motherboard*), and the disk temperature needs an NVMe disk.
 - In themes, some animations are not shown yet; you are told what is missing when
   you add one. Themes and their fonts are not included: they belong to their authors.

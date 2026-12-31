@@ -9,6 +9,7 @@ use ab_glyph::{ScaleFont, VariableFont};
 use image::{Rgb, RgbImage, Rgba, RgbaImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO};
+use std::sync::atomic::Ordering::Relaxed;
 use panel_turzx::trf;
 use panel_turzx::video::nombre_seguro;
 use std::collections::VecDeque;
@@ -165,7 +166,7 @@ fn dato(nombre: &str) -> Option<u32> {
         "GPURAM" => medidas::VRAM_MB,
         "CPUVOLTAGE" => medidas::CPU_V,
         "GPUVOLTAGE" => medidas::GPU_V,
-        // shortcut: dicen qué número de disco, pero se da siempre el de Windows; mirarlo si alguien echa en falta otro
+        "FPS" => medidas::FPS,
         "HDDTEMP" => medidas::DISCO_TEMP,
         "GPURAMLOAD" => medidas::VRAM,
         "RAMLOAD" => medidas::RAM,
@@ -184,8 +185,8 @@ fn dato_de(a: &Archivo, m: &Valor) -> Option<u32> {
             let letra = a.texto(m, "SubName").bytes().next().filter(u8::is_ascii_uppercase).unwrap_or(b'C');
             Some(medidas::DISCOS + (letra - b'A') as u32)
         }
-        // shortcut: dice qué número de disco, pero se da siempre C:, como con HDDTEMP
-        "HDDUSED" => Some(medidas::DISCOS + 2),
+        // dice un número de disco, pero es el del PC de quien hizo el tema: se elige en los ajustes
+        "HDDUSED" => Some(medidas::DISCOS + medidas::DISCO.load(Relaxed)),
         n => dato(n),
     }
 }
@@ -226,6 +227,7 @@ fn escrito(d: Option<&Dato>, id: u32, unidad: bool) -> String {
         medidas::CPU_VENT | medidas::GPU_VUELTAS | medidas::BOMBA => (v, "R"),
         medidas::CPU_TEMP | medidas::GPU_TEMP | medidas::DISCO_TEMP => (v, "°"),
         medidas::CPU_W | medidas::GPU_W => (v, "W"),
+        medidas::FPS => (v, "FPS"),
         medidas::TIEMPO => {
             return format!("{}  {v:.0}°", d.nombre);
         }
@@ -430,10 +432,7 @@ impl Tema {
             _ => id.map_or(Que::Falta, |id| Que::Dato(id, a.num(m, "ShowUnit") != 0.0)),
         };
         if matches!(que, Que::Falta) {
-            self.falta(match a.texto(m, "DataName") {
-                "FPS" => tr("los FPS (se ven como «--»)", "FPS (shown as “--”)"),
-                _ => tr("algún otro dato (se ve como «--»)", "some other stat (shown as “--”)"),
-            });
+            self.falta(tr("algún otro dato (se ve como «--»)", "some other stat (shown as “--”)"));
         }
         self.vistos |= id.map_or(0, |id| 1 << id);
         let nombre = a.texto(f, "name");

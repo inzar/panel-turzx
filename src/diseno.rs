@@ -18,10 +18,13 @@ pub fn nombres() -> [&'static str; 4] {
 
 pub const MUSICA: usize = 2;
 pub const TIEMPO: usize = 3;
-/// Con este nombre se guarda la postura del panel; los vídeos acaban en .mp4.
+/// Con este nombre se guardan la postura y los recuadros del panel; los vídeos acaban en .mp4.
 pub const PANEL: &str = "panel";
+/// Dentro de PANEL, los recuadros que se han movido en cada forma.
+const FORMAS: [&str; 2] = ["horizontal", "vertical"];
 /// Y con este, los datos que se ven.
 const VISTOS: &str = "datos";
+const DISCO: &str = "disco";
 /// Y con este, lo último que se vio.
 const ULTIMO: &str = "ultimo";
 pub fn giros() -> [&'static str; 4] {
@@ -130,6 +133,8 @@ pub struct Diseno {
     pub segundos: u32,
     /// Dónde se apoyan las fotos en lo que sobra: 0 a la izquierda o arriba, 1 a la derecha o abajo.
     pub lado: f64,
+    /// Si es el del panel, y entonces si hay ciudad: con el tiempo debajo, la hora sube.
+    pub panel: Option<bool>,
     /// Los datos del PC que se ven. Es el mismo en todos y se guarda aparte.
     pub vistos: u64,
 }
@@ -142,7 +147,55 @@ impl Diseno {
         } else {
             [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0), caja(15.0, 365.0, 450.0, 115.0)]
         };
-        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 4], origen: String::new(), segundos: 10, lado: 0.5, vistos: medidas::VISTOS.load(Relaxed) }
+        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 4], origen: String::new(), segundos: 10, lado: 0.5, panel: None, vistos: medidas::VISTOS.load(Relaxed) }
+    }
+
+    /// Los recuadros en su sitio inicial.
+    pub fn de_serie(&self) -> [Caja; 4] {
+        let mut cajas = Diseno::nuevo(self.giro).cajas;
+        if let Some(ciudad) = self.panel {
+            let caja = |x, y, w, h| Caja { x, y, w, h };
+            if self.giro % 2 == 1 {
+                cajas[MUSICA] = caja(10.0, 510.0, 460.0, 740.0);
+            } else {
+                cajas[MUSICA] = caja(550.0, 50.0, 830.0, 380.0);
+                (cajas[TIEMPO].x, cajas[TIEMPO].y) = (21.0, 350.0);
+                if ciudad && self.visibles[TIEMPO] {
+                    cajas[0].y = 10.0;
+                }
+            }
+        }
+        cajas
+    }
+
+    /// Con otras cajas a la vista. Las que no se han movido siguen en su sitio inicial, que puede cambiar.
+    pub fn con_visibles(mut self, visibles: [bool; 4]) -> Self {
+        let sin_mover = self.panel.is_some() && self.cajas == self.de_serie();
+        self.visibles = visibles;
+        if sin_mover {
+            self.cajas = self.de_serie();
+        }
+        self
+    }
+
+    /// El del panel, con lo que haya guardado.
+    pub fn del_panel(v: &Value, giro: Option<u8>, visibles: Option<[bool; 4]>, ciudad: bool) -> Self {
+        let guardados = [0, 1, 2, 3].map(|i| v["visibles"][i].as_bool().unwrap_or(true));
+        let giro = giro.unwrap_or(v["giro"].as_u64().unwrap_or(0) as u8);
+        let mut d = Diseno { panel: Some(ciudad), visibles: visibles.unwrap_or(guardados), ..Diseno::nuevo(giro) };
+        d.cajas = d.de_serie();
+        let cajas: Option<Vec<[f64; 4]>> = serde_json::from_value(v[FORMAS[giro as usize % 2]].clone()).ok();
+        for (i, [x, y, w, h]) in cajas.into_iter().flatten().enumerate().take(4) {
+            d.poner(i, Caja { x, y, w, h });
+        }
+        d
+    }
+
+    /// Lo que se guarda del panel, sin tocar la postura ni los recuadros de la otra forma.
+    fn en_el_panel(&self, v: &mut Map<String, Value>) {
+        let movidas = self.cajas != self.de_serie();
+        v.insert("visibles".into(), json!(self.visibles));
+        v.insert(FORMAS[self.giro as usize % 2].into(), if movidas { json!(self.cajas.map(|c| [c.x, c.y, c.w, c.h])) } else { Value::Null });
     }
 
     /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.
@@ -260,7 +313,25 @@ fn nombre(ruta: &str) -> &str {
 
 /// `ruta` es la del vídeo en la pantalla. Si no se guardó nada para él, el de siempre.
 pub fn leer(ruta: &str) -> Diseno {
+    if ruta == PANEL {
+        return leer_panel(None, None, !crate::tiempo::ciudad().is_empty());
+    }
     todos().get(nombre(ruta)).and_then(Diseno::de_json).unwrap_or_else(|| Diseno::nuevo(0))
+}
+
+/// Con None, lo guardado.
+pub fn leer_panel(giro: Option<u8>, visibles: Option<[bool; 4]>, ciudad: bool) -> Diseno {
+    Diseno::del_panel(todos().get(PANEL).unwrap_or(&Value::Null), giro, visibles, ciudad)
+}
+
+fn apuntar_panel(f: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
+    let mut v = todos().get(PANEL).and_then(Value::as_object).cloned().unwrap_or_default();
+    f(&mut v);
+    apuntar(PANEL, Some(v.into()))
+}
+
+pub fn girar_panel(giro: u8) -> io::Result<()> {
+    apuntar_panel(|v| drop(v.insert("giro".into(), giro.into())))
 }
 
 /// Si dos vídeos guardados salen del mismo archivo. Sin saber el archivo se mira el nombre, quitando el -2 de los repetidos.
@@ -290,6 +361,9 @@ pub fn version(videos: &[String], ruta: &str, giro: u8) -> Option<String> {
 
 /// None para olvidarlo.
 pub fn guardar(ruta: &str, diseno: Option<&Diseno>) -> io::Result<()> {
+    if let Some(d) = diseno.filter(|_| ruta == PANEL) {
+        return apuntar_panel(|v| d.en_el_panel(v));
+    }
     apuntar(nombre(ruta), diseno.map(Diseno::a_json))
 }
 
@@ -301,6 +375,21 @@ pub fn leer_vistos() -> u64 {
 
 pub fn guardar_vistos(vistos: u64) -> io::Result<()> {
     apuntar(VISTOS, Some(vistos.into()))
+}
+
+/// Si no se ha elegido o ya no está, el de Windows.
+pub fn leer_disco() -> u32 {
+    let de_windows = || std::env::var("SystemDrive").ok()?.bytes().next()?.checked_sub(b'A').map(u32::from);
+    let elegido = todos().get(DISCO).and_then(Value::as_u64).map(|d| d as u32).filter(|&d| crate::datos::discos().any(|x| x == d));
+    elegido.or_else(de_windows).filter(|d| *d < 26).unwrap_or(2)
+}
+
+pub fn leer_texto(clave: &str) -> String {
+    todos().get(clave).and_then(Value::as_str).unwrap_or_default().into()
+}
+
+pub fn guardar_disco(disco: u32) -> io::Result<()> {
+    apuntar(DISCO, Some(disco.into()))
 }
 
 /// El vídeo que se estaba viendo (None = el panel) y si llevaba información encima.
@@ -337,6 +426,38 @@ pub fn vista(ruta: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_panel() {
+        // lo que guardaban las versiones de antes: unas cajas que el panel no usaba
+        let mut v = json!({ "giro": 0, "cajas": [[5, 70, 530, 340], [1430, 20, 460, 420], [711, 245, 498, 228]], "visibles": [true, true, true] });
+        let leer = |v: &Value, giro, ciudad| Diseno::del_panel(v, giro, None, ciudad);
+        for giro in 0..4 {
+            for ciudad in [true, false] {
+                let d = leer(&v, Some(giro), ciudad);
+                assert_eq!(d.cajas, d.de_serie());
+                let z = d.encima(true, ciudad).zonas;
+                let aparte = |a: &Zona, b: &Zona| a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+                assert!(z.iter().enumerate().all(|(i, a)| z[..i].iter().all(|b| aparte(a, b))), "se pisan: {z:?}");
+            }
+        }
+        // sin mover nada, la hora baja al quitar el tiempo, y no cuenta como movida
+        let d = leer(&v, None, true).con_visibles([true, true, true, false]);
+        assert_eq!((leer(&v, None, true).cajas[0].y, d.cajas[0].y), (10.0, 70.0));
+        d.en_el_panel(v.as_object_mut().unwrap());
+        assert_eq!((&v["horizontal"], leer(&v, None, true)), (&Value::Null, d));
+        // lo movido se queda, sea cual sea la postura que se use entre medias
+        let mut d = leer(&v, None, true);
+        d.poner(1, Caja { x: 100.0, y: 50.0, w: 300.0, h: 200.0 });
+        d.en_el_panel(v.as_object_mut().unwrap());
+        v["giro"] = 1.into();
+        let mut de_pie = leer(&v, None, true);
+        assert_eq!(de_pie.cajas, de_pie.de_serie());
+        de_pie.poner(0, Caja { x: 0.0, y: 0.0, w: 200.0, h: 200.0 });
+        de_pie.en_el_panel(v.as_object_mut().unwrap());
+        assert_eq!((leer(&v, Some(2), true).cajas, leer(&v, None, true).cajas), (d.cajas, de_pie.cajas));
+        assert_eq!(leer(&v, Some(0), true).con_visibles([true; 4]).cajas, d.cajas);
+    }
 
     #[test]
     fn cajas_dentro_de_la_pantalla() {

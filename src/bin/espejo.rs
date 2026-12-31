@@ -8,7 +8,7 @@
 //!   espejo --medir                  mide la velocidad de la pantalla con una imagen de prueba
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::pantalla::{ALTO, ANCHO, Pantalla, cambios};
-use panel_turzx::ventana::{Lienzo, ventanas};
+use panel_turzx::ventana::{Captura, ventanas};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::sleep;
@@ -56,7 +56,7 @@ fn medir(p: &mut Pantalla) -> io::Result<()> {
     p.completa(&base)
 }
 
-fn copiar(lienzo: &Lienzo, hwnd: HWND, mut anterior: RgbImage, segundos: f64) -> io::Result<()> {
+fn copiar(captura: &mut Captura, hwnd: HWND, mut anterior: RgbImage, segundos: f64) -> io::Result<()> {
     let mut pantalla = Pantalla::new()?;
     pantalla.completa(&anterior)?;
     let (inicio, mut enviados) = (Instant::now(), 0);
@@ -65,7 +65,7 @@ fn copiar(lienzo: &Lienzo, hwnd: HWND, mut anterior: RgbImage, segundos: f64) ->
             println!("La ventana se ha cerrado.");
             break;
         }
-        if let Some(actual) = lienzo.capturar(hwnd)
+        if let Some(actual) = captura.imagen((ANCHO, ALTO), 0)?
             && let Some(zona) = cambios(&anterior, &actual, (0, ANCHO))
         {
             pantalla.mostrar(&actual, zona)?;
@@ -108,13 +108,22 @@ fn ejecutar() -> Res<()> {
         .into_iter()
         .find(|(_, t)| t.to_lowercase().contains(&titulo.to_lowercase()))
         .ok_or_else(|| format!("No hay ninguna ventana visible con {titulo:?} en el título."))?;
-    let lienzo = Lienzo::new()?;
-    let foto = lienzo.capturar(hwnd).ok_or("Esa ventana está minimizada: ábrela y vuelve a probar.")?;
+    let mut captura = Captura::new(hwnd)?;
+    // la primera tarda un poco
+    let mut foto = None;
+    for _ in 0..50 {
+        sleep(Duration::from_millis(20));
+        foto = captura.imagen((ANCHO, ALTO), 0)?;
+        if foto.is_some() {
+            break;
+        }
+    }
+    let foto = foto.ok_or("Esa ventana está minimizada: ábrela y vuelve a probar.")?;
     if let Some(ruta) = imagen {
         return Ok(foto.save(ruta)?);
     }
     println!("Copiando: {nombre}");
-    Ok(copiar(&lienzo, hwnd, foto, segundos)?)
+    Ok(copiar(&mut captura, hwnd, foto, segundos)?)
 }
 
 fn main() {

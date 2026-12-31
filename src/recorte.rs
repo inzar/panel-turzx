@@ -31,6 +31,7 @@ const ANTES: i32 = 14;
 const DESPUES: i32 = 15;
 const QUITAR: i32 = 16;
 const ANADIR: i32 = 17;
+const RESTABLECER: i32 = 18;
 /// Debajo de la foto, las miniaturas de todo el pase: alto de la tira, tamaño de cada una, lo que ocupa con su hueco y margen.
 const TIRA: f64 = 84.0;
 const MINI: (f64, f64) = (96.0, 60.0);
@@ -40,6 +41,8 @@ const ORILLA: f64 = 12.0;
 const OTRA_MINI: u32 = WM_APP + 1;
 /// Temporizador que pasa las fotos.
 const PASAR: usize = 1;
+/// El que mueve el dibujo del tiempo.
+const ANIMAR: usize = 2;
 /// Segundos que puede durar cada foto.
 const DURACIONES: [u32; 6] = [3, 5, 10, 15, 30, 60];
 /// Casillas de las cajas, en el orden de diseno::nombres().
@@ -136,7 +139,7 @@ impl Vista {
 
     /// Las cajas que se ven, de abajo arriba.
     fn cajas(&self) -> Vec<usize> {
-        if self.con_datos { self.diseno.puestas(true, true).collect() } else { Vec::new() }
+        if self.con_datos { self.diseno.puestas(true, self.diseno.panel != Some(false)).collect() } else { Vec::new() }
     }
 
     fn que_hay(&self, (x, y): (f64, f64)) -> Agarre {
@@ -278,6 +281,21 @@ impl Vista {
         if !self.fotos.is_empty() {
             self.pintar_tira(dc);
         }
+    }
+
+    /// Vuelve a pintar solo el recuadro del tiempo, sin tocar el resto de la foto ni las miniaturas.
+    fn animar(&mut self, dc: HDC) {
+        self.dibujos[diseno::TIEMPO] = None;
+        let (bits, ancho) = (self.pintar(), self.foto.width() as usize);
+        let (x, y, w, h) = self.caja(diseno::TIEMPO);
+        // de 4 en 4: con las escalas de Windows, que van de cuarto en cuarto, cae en píxeles enteros
+        let (x0, y0) = (x as usize / 4 * 4, y as usize / 4 * 4);
+        let x1 = ((x + w) as usize).div_ceil(4).saturating_mul(4).min(ancho);
+        let y1 = ((y + h) as usize).div_ceil(4).saturating_mul(4).min(self.foto.height() as usize);
+        let trozo: Vec<u8> = (y0..y1).flat_map(|f| &bits[(f * ancho + x0) * 4..(f * ancho + x1) * 4]).copied().collect();
+        let (px, py) = (self.px(x0 as f64), self.px(y0 as f64));
+        let sitio = (self.x + px, py, self.px(x1 as f64) - px, self.px(y1 as f64) - py);
+        volcar(dc, &trozo, ((x1 - x0) as i32, (y1 - y0) as i32), sitio);
     }
 
     /// La foto del pase que se ve.
@@ -520,6 +538,15 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             return LRESULT(1);
         }
         // no mientras se arrastra un recuadro
+        WM_TIMER if wp.0 == ANIMAR => {
+            con_vista(|v| if v.cajas().contains(&diseno::TIEMPO) {
+                unsafe {
+                    let dc = GetDC(Some(hwnd));
+                    v.animar(dc);
+                    ReleaseDC(Some(hwnd), dc);
+                }
+            });
+        }
         WM_TIMER if unsafe { GetCapture() } != hwnd => pasar(hwnd, 1),
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
@@ -578,9 +605,12 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             POSTURA | DURACION if (wp.0 >> 16) as u32 == CBN_CLOSEUP => soltar_lista(hwnd),
             id if (VER..VER + 4).contains(&id) => cambiar(hwnd, |v| {
                 let i = (id - VER) as usize;
-                v.diseno.visibles[i] = !v.diseno.visibles[i]; // la casilla se marca sola
+                let mut visibles = v.diseno.visibles;
+                visibles[i] = !visibles[i]; // la casilla se marca sola
+                v.diseno = v.diseno.clone().con_visibles(visibles);
                 v.elegida = None;
             }),
+            RESTABLECER => cambiar(hwnd, |v| (v.diseno.cajas, v.elegida) = (v.diseno.de_serie(), None)),
             id if id == IDOK.0 || id == IDCANCEL.0 => {
                 con_vista(|v| v.aceptado = id == IDOK.0);
                 let _ = unsafe { DestroyWindow(hwnd) };
@@ -699,6 +729,10 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
                 SendMessageW(c, BM_SETCHECK, Some(WPARAM(visibles[i] as usize)), None);
             }
         }
+        if con_datos {
+            let (x, y) = if son_fotos { (m + px(546.0), abajo) } else { (ancho - px(192.0), base + px(38.0)) };
+            hijo(w!("BUTTON"), &tr("Restablecer recuadros", "Reset boxes").into(), WS_TABSTOP.0, RESTABLECER, x, y, px(if son_fotos { 146.0 } else { 180.0 }), if son_fotos { alto } else { px(28.0) })?;
+        }
         if son_fotos {
             hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(368.0), base + px(43.0), px(74.0), px(22.0))?;
             // el alto incluye la lista desplegada
@@ -737,6 +771,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         let aceptar = if son_fotos && !editando { tr("Crear pase", "Create") } else if recorta && !editando { tr("Convertir", "Convert") } else { tr("Guardar", "Save") };
         let aceptar = hijo(w!("BUTTON"), &aceptar.into(), principal, IDOK.0, ancho - px(232.0), abajo, px(110.0), alto)?;
         hijo(w!("BUTTON"), &tr("Cancelar", "Cancel").into(), boton, IDCANCEL.0, ancho - px(112.0), abajo, px(100.0), alto)?;
+        SetTimer(Some(hwnd), ANIMAR, 100, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(aceptar));
@@ -800,13 +835,14 @@ pub fn elegir(con_datos: bool, diseno: Diseno, viejo: Option<String>) -> io::Res
     }))
 }
 
-/// Coloca los recuadros sobre un vídeo ya guardado. `vista` es su imagen, si se tiene.
+/// Coloca los recuadros del panel o de un vídeo ya guardado. `vista` es su imagen, si se tiene.
 pub fn colocar(nombre: &str, vista: Option<RgbImage>, diseno: Diseno) -> io::Result<Option<Diseno>> {
     let ((pw, ph), (mw, mh)) = (diseno.lienzo(), hueco());
     let k = (mw as f64 / pw as f64).min(mh as f64 / ph as f64);
     let (w, h) = ((pw as f64 * k) as u32, (ph as f64 * k) as u32);
     let foto = match vista {
         Some(v) => imageops::resize(&v, w, h, imageops::FilterType::Triangle),
+        None if diseno.panel.is_some() => RgbImage::from_pixel(w, h, panel_turzx::pantalla::FONDO),
         None => RgbImage::from_pixel(w, h, Rgb([90, 100, 120])),
     };
     Ok(abrir(&trf!("Recuadros de «{nombre}»", "Boxes of “{nombre}”"), nueva(foto, diseno, true))?.map(|v| v.diseno))
@@ -902,6 +938,9 @@ mod tests {
         v.diseno = Diseno::nuevo(0);
         let en_la_musica = (450.0, 300.0);
         assert!(matches!(v.que_hay(en_la_musica), Agarre::Mover(MUSICA)));
+        (v.diseno.cajas[0].x, v.diseno.cajas[3].y) = (300.0, 0.0);
+        v.diseno.cajas = v.diseno.de_serie();
+        assert_eq!(v.diseno, Diseno::nuevo(0));
         v.diseno.visibles[MUSICA] = false; // una caja quitada no se puede agarrar
         assert!(matches!(v.que_hay(en_la_musica), Agarre::Franja));
         v.diseno = Diseno::nuevo(1);
