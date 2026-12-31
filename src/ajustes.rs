@@ -615,6 +615,7 @@ pub fn abrir() -> Result<()> {
         nuevo(s, tr("Página web:", "Web page:"), 0, -1, [0, 366, 84, 22])?;
         nuevo(w!("EDIT"), &web::direccion(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, WEB, [88, 363, 592, 24])?;
         nuevo(b, tr("Ver en la pantalla", "Show on the screen"), boton, ABRIR_WEB, [696, 361, 264, 28])?;
+        nuevo(s, tr("Como al clonar ventanas: para avisos o progresos, no para vídeos (menos de 20 FPS).", "As when mirroring windows: for alerts or progress, not for videos (under 20 FPS)."), 0, -1, [88, 389, 592, 19])?;
 
         nuevo(s, "", 0, AVISO, [0, 408, 560, 22])?;
         nuevo(b, tr("Cancelar", "Cancel"), boton, PARAR, [566, 402, 150, 30])?;

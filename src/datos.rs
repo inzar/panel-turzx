@@ -263,7 +263,7 @@ impl Sensores {
 }
 
 /// Imágenes por segundo del juego que está delante o, si no, del último que ha dibujado. Los mide RivaTuner (RTSS).
-pub fn fps() -> Option<f64> {
+pub fn fps_rivatuner() -> Option<f64> {
     unsafe {
         let m = OpenFileMappingW(FILE_MAP_READ.0, false, w!("RTSSSharedMemoryV2")).ok()?; // no existe si no está abierto
         let vista = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(de(&m[..20], 7, 10_600), None); // cortado
         m[0] = 0xDEAD;
         assert_eq!(de(&m, 7, 10_600), None);
-        fps(); // sin RivaTuner no falla
+        fps_rivatuner(); // sin RivaTuner no falla
     }
 
     #[test]

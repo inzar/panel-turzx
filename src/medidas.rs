@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Los datos del PC que se pueden enseñar, cuáles se han elegido y sus lecturas.
-use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, fps, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
+use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, fps_rivatuner, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
+use crate::cuadros;
 use crate::tiempo::{self, Cielo, Tiempo};
 use panel_turzx::idioma::{espanol, tr};
 use std::sync::OnceLock;
@@ -276,7 +277,7 @@ impl Lector {
                     CPU_VENT => sensores.as_ref().and_then(Sensores::ventilador),
                     GPU_VUELTAS => gpu.vueltas,
                     BOMBA => sensores.as_ref().and_then(Sensores::bomba),
-                    FPS => fps(),
+                    FPS => fps_rivatuner().or_else(cuadros::leer),
                     DISCO_TEMP => temperatura_disco(letra(DISCOS + DISCO.load(Relaxed))),
                     TIEMPO => match tiempo::leer() {
                         Some(t) => return con_cielo(t),

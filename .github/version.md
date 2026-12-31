@@ -8,22 +8,26 @@ marca, cuéntanoslo en Issues. El código es público y el archivo se compila en
 
 **Novedades:**
 
-- **Panel a tu gusto:** los recuadros del panel se mueven, se estiran y se quitan, como los de los vídeos. **Restablecer recuadros** los
-  devuelve a su sitio.
-- **Página web en la pantalla:** escribe la dirección en los ajustes. Necesita Microsoft Edge.
-- **Clonar ventana:** en el menú del icono, copia en la pantalla una ventana abierta.
-  La página web y la ventana clonada son para mirar progresos, avisos o notificaciones, **no para ver vídeos**: se copian a menos de
-  20 imágenes por segundo y un vídeo se ve a saltos. Para vídeos, añádelos en los ajustes: así se ven fluidos.
-- **FPS del juego,** en el panel y en los temas. Necesita RivaTuner Statistics Server abierto.
-- **Elegir el disco** que enseñan los temas y del que sale la temperatura.
-- **Gráficas NVIDIA e Intel,** con LibreHardwareMonitor. **Sin probar:** no tenemos ninguna. Si tienes una, cuéntanos cómo va.
-- **Vistas previas animadas** en los ajustes y en el editor.
+- **FPS del juego sin RivaTuner:** los cuenta el propio programa.
+- **Los ajustes recuerdan** que la página web y la ventana clonada son para avisos y progresos, no para ver vídeos.
 
-**Para ver los FPS hace falta RivaTuner (nuevo):** es un programa gratuito aparte, y tiene que estar abierto mientras juegas. Sin él todo
-lo demás funciona igual y los FPS salen como «—». Se instala desde [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), su
-página oficial, o en una ventana de Terminal: `winget install Guru3D.RTSS`. Probado con RivaTuner 7.3.7 y Cuphead.
+**FPS de los juegos**
 
-**Ciérralo antes de jugar en línea con antitrampas** (Helldivers 2, por ejemplo): puede chocar con él e impedir que el juego arranque.
+Panel TURZX cuenta él solo las imágenes que Windows apunta de cada juego. **Ya no hace falta RivaTuner** ni ningún otro programa, y
+no se mete dentro del juego. Sirve para los juegos con DirectX, y se cuentan los de la ventana que está delante.
+
+Probado con Cuphead, Helldivers 2 y Battlefield 6 en un solo PC. Los dos últimos llevan antitrampas y funcionaron en pruebas cortas,
+pero no podemos garantizar que ninguno ponga pegas.
+
+**Si los FPS salen como «—» con un juego delante,** puede faltar un permiso de Windows. Abre Terminal como administrador, escribe esto y
+después cierra la sesión de Windows y vuelve a entrar:
+
+```
+Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME
+```
+
+Los juegos con Vulkan u OpenGL pueden no salir. Para esos se puede abrir [RivaTuner](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/); mientras está abierto, los FPS son los
+suyos. Ciérralo antes de jugar en línea con antitrampas, y nunca con un juego abierto: el juego puede cerrarse.
 
 Los pases necesitan ffmpeg, como los vídeos. Las HEIC necesitan además las extensiones HEIF y HEVC de Microsoft Store.
 
@@ -52,22 +56,26 @@ install it, or build it yourself.
 
 **What is new:**
 
-- **Arrange the panel your way:** its boxes can be moved, stretched and removed, like the ones on videos. **Reset boxes** puts them
-  back in place.
-- **Web page on the screen:** type the address in the settings. Needs Microsoft Edge.
-- **Mirror a window:** the tray menu copies an open window to the screen.
-  The web page and the mirrored window are meant for checking progress, alerts or notifications, **not for watching videos**: they are
-  copied at fewer than 20 frames per second, so a video looks choppy. For videos, add them in the settings: they play smoothly that way.
-- **Game FPS,** on the panel and in themes. Needs RivaTuner Statistics Server running.
-- **Choose the disk** shown by themes and used for the temperature.
-- **NVIDIA and Intel graphics cards,** through LibreHardwareMonitor. **Untested:** we do not have one. If you do, tell us how it goes.
-- **Animated previews** in the settings and the editor.
+- **Game FPS without RivaTuner:** the program counts them itself.
+- **The settings remind you** that the web page and the mirrored window are for alerts and progress, not for watching videos.
 
-**Showing FPS requires RivaTuner (new):** it is a separate free program and must be running while you play. Without it everything
-else works the same and FPS are shown as “—”. Get it from [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), its official
-page, or in a Terminal window: `winget install Guru3D.RTSS`. Tested with RivaTuner 7.3.7 and Cuphead.
+**Game FPS**
 
-**Close it before playing online games with anti-cheat** (Helldivers 2, for example): it may conflict with it and stop the game from starting.
+Panel TURZX itself counts the frames that Windows records for each game. **RivaTuner is no longer needed**, nor any other program,
+and it does not get inside the game. It works for DirectX games, and counts those of the window in front.
+
+Tested with Cuphead, Helldivers 2 and Battlefield 6 on a single PC. The last two have anti-cheat and worked in short tests, but we
+cannot guarantee that none will object.
+
+**If FPS are shown as “—” with a game in front,** a Windows permission may be missing. Open Terminal as administrator, type this, then
+sign out of Windows and back in:
+
+```
+Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME
+```
+
+Vulkan and OpenGL games may not be counted. For those you can open [RivaTuner](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/); while it is running, its FPS are the ones
+shown. Close it before playing online games with anti-cheat, and never while a game is running: the game may crash.
 
 Slideshows need ffmpeg, like videos. HEIC photos also need the HEIF and HEVC extensions from the Microsoft Store.
 

@@ -13,6 +13,7 @@
 mod ajustes;
 mod brillo;
 mod cielo;
+mod cuadros;
 mod datos;
 mod diseno;
 mod icono;
@@ -917,6 +918,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         sleep(pausa(200, tema.is_none()));
     }
     web::cerrar(0);
+    cuadros::parar();
     println!("Panel cerrado: {enviados} actualizaciones en {:.0} s", inicio.elapsed().as_secs_f64());
     Ok(())
 }

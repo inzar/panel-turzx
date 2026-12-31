@@ -42,7 +42,7 @@ are not supported, and an 8.8" screen with a different firmware version might fa
 | [ffmpeg](https://ffmpeg.org): `winget install Gyan.FFmpeg.Essentials` | Adding videos | Only for videos |
 | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | CPU temperature, clock and power (Ryzen). Run it as administrator with its web server on port 8085 | No |
 | AMD graphics card with its driver | GPU stats. NVIDIA and Intel cards are read through LibreHardwareMonitor, **untested**: we do not have one | No |
-| [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) | Game FPS. Keep it open while you play | No |
+| [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) | FPS of Vulkan or OpenGL games; DirectX games do not need it | No |
 | Microsoft Edge | Showing web pages | No |
 | microSD card in the screen | Storing more videos: without it there is room for about 68 MB | No |
 
@@ -50,11 +50,21 @@ If something optional is missing, everything else still works and that value is 
 
 ### Game FPS
 
-**Showing FPS requires RivaTuner:** it is a separate free program and must be running while you play. Without it everything
-else works the same and FPS are shown as “—”. Get it from [Guru3D](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/), its official
-page, or in a Terminal window: `winget install Guru3D.RTSS`. Tested with RivaTuner 7.3.7 and Cuphead.
+Panel TURZX itself counts the frames that Windows records for each game. **RivaTuner is no longer needed**, nor any other program,
+and it does not get inside the game. It works for DirectX games, and counts those of the window in front.
 
-**Close it before playing online games with anti-cheat** (Helldivers 2, for example): it may conflict with it and stop the game from starting.
+Tested with Cuphead, Helldivers 2 and Battlefield 6 on a single PC. The last two have anti-cheat and worked in short tests, but we
+cannot guarantee that none will object.
+
+**If FPS are shown as “—” with a game in front,** a Windows permission may be missing. Open Terminal as administrator, type this, then
+sign out of Windows and back in:
+
+```
+Add-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME
+```
+
+Vulkan and OpenGL games may not be counted. For those you can open [RivaTuner](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/); while it is running, its FPS are the ones
+shown. Close it before playing online games with anti-cheat, and never while a game is running: the game may crash.
 
 ## Install
 
@@ -117,7 +127,7 @@ To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` o
 ## Known limitations
 
 - The screen freezes while a video is uploading. You can cancel it; the screen takes up to about 15 seconds to let go.
-- Without RivaTuner open, FPS are shown as “—”. The CPU fan and the water pump need the motherboard enabled in
+- FPS of Vulkan or OpenGL games may be shown as “—” without RivaTuner. The CPU fan and the water pump need the motherboard enabled in
   LibreHardwareMonitor (*File → Hardware → Motherboard*), and the disk temperature needs an NVMe disk.
 - In themes, some animations are not shown yet; you are told what is missing when
   you add one. Themes and their fonts are not included: they belong to their authors.
