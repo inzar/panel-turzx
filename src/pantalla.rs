@@ -2,7 +2,7 @@
 //! Protocolo de la TURZX de 8,8" por USB, tomado de turing-smart-screen-python (GPL-3.0-or-later).
 use crate::idioma::tr;
 use crate::trf;
-use image::{Rgb, RgbImage};
+use image::{ImageBuffer, Pixel, Rgb, RgbImage, Rgba};
 use serialport::{ClearBuffer, FlowControl, SerialPort, SerialPortType};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -17,11 +17,13 @@ pub const MAX_PARCIAL: u32 = 3_000_000; // bytes; con zonas mayores la pantalla 
 pub const FONDO: Rgb<u8> = Rgb([11, 13, 18]);
 const MAX_RESPUESTA: usize = 10240; // la lista de archivos; las demás son más cortas
 
+/// RGB, o RGBA si lleva su propia transparencia para ir sobre un vídeo.
+pub type Imagen<P> = ImageBuffer<P, Vec<u8>>;
 /// Rectángulo que cambia: x0, y0, x1, y1.
 pub type Zona = (u32, u32, u32, u32);
 
 /// Rectángulo que cambia entre dos imágenes dentro de las columnas x0..x1.
-pub fn cambios(antes: &RgbImage, ahora: &RgbImage, (x0, x1): (u32, u32)) -> Option<Zona> {
+pub fn cambios<P: Pixel<Subpixel = u8> + PartialEq>(antes: &Imagen<P>, ahora: &Imagen<P>, (x0, x1): (u32, u32)) -> Option<Zona> {
     let mut zona: Option<Zona> = None;
     for y in 0..ALTO {
         for x in x0..x1 {
@@ -56,16 +58,17 @@ fn dentro(z: &Zona, x: u32, y: u32) -> bool {
 }
 
 /// Columna x de la imagen, de abajo arriba: es una fila de la pantalla, vertical por dentro.
-fn columna(img: &RgbImage, x: u32, y0: u32, y1: u32, canales: usize, encima: Option<&Encima>, salida: &mut Vec<u8>) {
+fn columna<P: Pixel<Subpixel = u8>>(img: &Imagen<P>, x: u32, y0: u32, y1: u32, canales: usize, encima: Option<&Encima>, salida: &mut Vec<u8>) {
     for y in (y0..y1).rev() {
-        let p = img.get_pixel(x, y);
+        let Rgba([r, g, b, propia]) = img.get_pixel(x, y).to_rgba();
         let a = match encima {
+            _ if P::CHANNEL_COUNT == 4 => propia,
             None => 255,
             Some(e) if dentro(&e.opaca, x, y) => 255,
-            Some(e) if e.zonas.iter().any(|z| dentro(z, x, y)) => opacidad(p),
+            Some(e) if e.zonas.iter().any(|z| dentro(z, x, y)) => opacidad(&Rgb([r, g, b])),
             Some(_) => 0,
         };
-        salida.extend_from_slice(&[p[2], p[1], p[0], a][..canales]);
+        salida.extend_from_slice(&[b, g, r, a][..canales]);
     }
 }
 
@@ -82,7 +85,7 @@ fn tramo(x: u32, y0: u32, y1: u32) -> [u8; 5] {
     [a, b, c, d, e]
 }
 
-fn paquete_parcial(img: &RgbImage, (x0, y0, x1, y1): Zona, canales: usize, encima: Option<&Encima>) -> Vec<u8> {
+fn paquete_parcial<P: Pixel<Subpixel = u8>>(img: &Imagen<P>, (x0, y0, x1, y1): Zona, canales: usize, encima: Option<&Encima>) -> Vec<u8> {
     let mut datos = Vec::new();
     for x in x0..x1 {
         datos.extend_from_slice(&tramo(x, y0, y1));
@@ -246,7 +249,7 @@ impl Pantalla {
     }
 
     /// Bytes de un archivo; 0 si no existe.
-    fn tamano(&mut self, ruta: &str) -> io::Result<u64> {
+    pub fn tamano(&mut self, ruta: &str) -> io::Result<u64> {
         let r = self.preguntar(orden_ruta(0x6e, ruta))?;
         r.trim().parse().map_err(|_| io::Error::other(trf!("Respuesta inesperada de la pantalla: {r:?}", "Unexpected answer from the screen: {r:?}")))
     }
@@ -297,8 +300,6 @@ impl Pantalla {
         let mut origen = File::open(archivo)?;
         let bytes = origen.metadata()?.len();
         let (carpeta, libre) = self.espacio()?;
-        let corto = u32::try_from(bytes).ok().filter(|_| bytes / 1024 + 1024 < libre);
-        let corto = corto.ok_or_else(|| io::Error::other(trf!("No cabe: ocupa {} MB", "Not enough space: it needs {} MB", bytes / 1_000_000)))?;
         let mut ruta = format!("{carpeta}{nombre}.mp4");
         for i in 2.. {
             match self.tamano(&ruta)? {
@@ -307,6 +308,9 @@ impl Pantalla {
                 _ => ruta = format!("{carpeta}{nombre}-{i}.mp4"),
             }
         }
+        let corto = u32::try_from(bytes).ok().filter(|_| bytes / 1024 + 1024 < libre);
+        let no_cabe = || io::Error::new(io::ErrorKind::StorageFull, trf!("No cabe: ocupa {} MB", "Not enough space: it needs {} MB", bytes / 1_000_000));
+        let corto = corto.ok_or_else(no_cabe)?;
         let mut orden = orden_ruta(0x6f, &ruta);
         orden.extend_from_slice(&corto.to_le_bytes());
         let r = self.preguntar(orden)?;
@@ -354,7 +358,7 @@ impl Pantalla {
         Ok(())
     }
 
-    pub fn completa(&mut self, img: &RgbImage) -> io::Result<()> {
+    pub fn completa<P: Pixel<Subpixel = u8>>(&mut self, img: &Imagen<P>) -> io::Result<()> {
         let mut bgra = Vec::with_capacity((ANCHO * ALTO * 4) as usize);
         for x in 0..ANCHO {
             columna(img, x, 0, ALTO, 4, self.encima.as_ref(), &mut bgra);
@@ -380,7 +384,7 @@ impl Pantalla {
     }
 
     /// La zona no debe pasar de MAX_PARCIAL. Devuelve false si hubo que repetir con la imagen completa.
-    pub fn parcial(&mut self, img: &RgbImage, zona: Zona) -> io::Result<bool> {
+    pub fn parcial<P: Pixel<Subpixel = u8>>(&mut self, img: &Imagen<P>, zona: Zona) -> io::Result<bool> {
         let mut datos = paquete_parcial(img, zona, self.canales, self.encima.as_ref());
         let mut orden = b"\xcc\xef\x69\0".to_vec();
         orden.extend_from_slice(&(datos.len() as u32 + 2).to_be_bytes()[1..]);

@@ -4,15 +4,18 @@ use crate::brillo::{self, Brillo, NIVELES};
 use crate::diseno::{self, Diseno};
 use crate::icono::{self, Pedido};
 use crate::recorte::{escala_windows, hijo, volcar};
+use crate::tema::{self, Tema};
 use crate::{medidas, previa};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
+use panel_turzx::trf;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -25,6 +28,7 @@ const RECUADROS: i32 = 104;
 const POSTURA: i32 = 105;
 const AVISO: i32 = 106;
 const PARAR: i32 = 107;
+const ANADIR_TEMA: i32 = 108;
 const ENCIMA: i32 = 110;
 /// Casillas de las cajas, en el orden de diseno::nombres().
 const VER: i32 = 111;
@@ -44,7 +48,7 @@ const CENTRADO: u32 = 1;
 /// Lo que no depende de qué se está viendo.
 #[derive(Clone, PartialEq)]
 struct General {
-    /// Ruta del vídeo; None = el panel.
+    /// Ruta del vídeo o nombre del tema; None = el panel.
     que: Option<String>,
     vistos: u64,
     encima: bool,
@@ -64,6 +68,11 @@ struct Ajustes {
     /// Los controles y su sitio dentro de CONTROLES.
     controles: Vec<(HWND, [i32; 4])>,
     videos: Vec<String>,
+    temas: Vec<String>,
+    /// El elegido, ya leído.
+    tema: Option<Tema>,
+    /// Se ha pedido una postura en la que el tema no cabe.
+    no_cabe: bool,
     /// Lo que hay de verdad, según la última vez que se miró.
     real: General,
     /// Lo guardado para `elegido.que`.
@@ -99,8 +108,24 @@ impl Ajustes {
         self.elegido != self.real || self.giro != self.guardado.giro || self.visibles != self.guardado.visibles
     }
 
+    /// Los que salen en la lista después del panel.
+    fn todos(&self) -> impl Iterator<Item = &String> {
+        self.videos.iter().chain(&self.temas)
+    }
+
+    /// El vídeo elegido, si no es el panel ni un tema.
+    fn video(&self) -> Option<String> {
+        self.elegido.que.clone().filter(|q| !tema::es(q))
+    }
+
     fn elegir(&mut self, que: Option<String>) {
         self.guardado = guardado(&que);
+        // si no se puede leer, la vista previa sale vacía y al aplicarlo se dice por qué
+        self.tema = que.as_deref().filter(|q| tema::es(q)).and_then(|q| Tema::abrir(q).ok());
+        if let Some(t) = &self.tema {
+            self.guardado.giro = t.giro(self.guardado.giro);
+        }
+        self.no_cabe = false;
         (self.giro, self.visibles, self.elegido.que) = (self.guardado.giro, self.guardado.visibles, que);
     }
 
@@ -112,12 +137,16 @@ impl Ajustes {
         }
         self.espera = None;
         let videos = icono::ESTADO.lock().unwrap().videos.clone();
-        let nuevo = guardado(&self.elegido.que);
-        if real == self.real && videos == self.videos && nuevo == self.guardado {
+        let temas = tema::lista();
+        let mut nuevo = guardado(&self.elegido.que);
+        if let Some(t) = &self.tema {
+            nuevo.giro = t.giro(nuevo.giro);
+        }
+        if real == self.real && videos == self.videos && temas == self.temas && nuevo == self.guardado {
             return false;
         }
-        self.videos = videos;
-        let borrado = self.elegido.que.as_ref().is_some_and(|v| !self.videos.contains(v));
+        (self.videos, self.temas) = (videos, temas);
+        let borrado = self.elegido.que.as_ref().is_some_and(|v| !self.todos().any(|t| t == v));
         if (self.elegido.que == self.real.que && real.que != self.real.que) || borrado {
             self.elegir(real.que.clone());
         } else {
@@ -145,6 +174,12 @@ impl Ajustes {
 
     fn dibujar_previa(&mut self) {
         let e = &self.elegido;
+        if e.que.as_deref().is_some_and(tema::es) {
+            self.falta = false;
+            let ahora = unsafe { GetLocalTime() };
+            let img = self.tema.as_ref().map(|t| t.dibujar(&ahora, &medidas::ejemplo(t.vistos)));
+            return self.encoger(img.unwrap_or_default());
+        }
         let version = e.que.as_ref().and_then(|v| diseno::version(&self.videos, v, self.giro));
         self.falta = e.que.is_some() && version.is_none();
         let archivo = version.or(e.que.clone());
@@ -154,7 +189,11 @@ impl Ajustes {
             let liso = || RgbImage::from_pixel(16, 16, Rgb([90, 100, 120]));
             image::open(diseno::vista(&v)).map_or_else(|_| liso(), |i| i.into_rgb8())
         });
-        let mut img = previa(d, fondo, e.encima).unwrap_or_default(); // sin fuentes no habría panel
+        let img = previa(d, fondo, e.encima).unwrap_or_default(); // sin fuentes no habría panel
+        self.encoger(img);
+    }
+
+    fn encoger(&mut self, mut img: RgbImage) {
         // derecha, como se mira ahora; solo la media vuelta respecto a lo que hay se nota
         if self.giro.abs_diff(self.guardado.giro) == 2 {
             img = imageops::rotate180(&img);
@@ -162,7 +201,7 @@ impl Ajustes {
         let (w, h) = hueco(self.giro);
         img = imageops::resize(&img, px(w) as u32, px(h) as u32, imageops::FilterType::Triangle);
         // al 10 % aún se tiene que distinguir
-        let luz = 0.3 + 0.7 * e.brillo.nivel.unwrap_or(100) as f32 / 100.0;
+        let luz = 0.3 + 0.7 * self.elegido.brillo.nivel.unwrap_or(100) as f32 / 100.0;
         img.iter_mut().for_each(|c| *c = (*c as f32 * luz) as u8);
         self.previa = img;
     }
@@ -209,11 +248,14 @@ impl Ajustes {
         self.mandar(LISTA, WM_SETREDRAW, 0, 0);
         let arriba = self.mandar(LISTA, LB_GETTOPINDEX, 0, 0);
         self.mandar(LISTA, LB_RESETCONTENT, 0, 0);
-        let nombres = self.videos.iter().map(|v| icono::nombre_corto(v));
-        for n in std::iter::once("Panel").chain(nombres) {
+        let nombre = |v: &String| {
+            let n = icono::nombre_corto(v);
+            if tema::es(v) { trf!("Tema: {n}", "Theme: {n}") } else { n.into() }
+        };
+        for n in std::iter::once("Panel".into()).chain(self.todos().map(nombre)) {
             self.mandar(LISTA, LB_ADDSTRING, 0, HSTRING::from(n).as_ptr() as isize);
         }
-        let cual = e.que.as_ref().and_then(|q| self.videos.iter().position(|v| v == q)).map_or(0, |i| i + 1);
+        let cual = e.que.as_ref().and_then(|q| self.todos().position(|v| v == q)).map_or(0, |i| i + 1);
         self.mandar(LISTA, LB_SETTOPINDEX, arriba.max(0) as usize, 0);
         self.mandar(LISTA, LB_SETCURSEL, cual, 0);
         self.mandar(LISTA, WM_SETREDRAW, 1, 0);
@@ -221,8 +263,9 @@ impl Ajustes {
         self.mandar(POSTURA, CB_SETCURSEL, self.giro as usize, 0);
         for &id in medidas::catalogo() {
             self.marcar(MEDIDA + id as i32, medidas::esta(e.vistos, id));
+            self.activar(MEDIDA + id as i32, self.tema.is_none()); // un tema trae los suyos
         }
-        let video = e.que.is_some();
+        let video = self.video().is_some();
         self.marcar(ENCIMA, e.encima);
         self.activar(ENCIMA, video);
         for i in 0..3 {
@@ -245,16 +288,21 @@ impl Ajustes {
     /// Lo que cambia solo: el aviso de abajo y los botones que se pueden pulsar.
     fn informar(&self) {
         let (ocupado, progreso, convierte) = icono::ocupado();
-        let video = self.elegido.que.is_some();
         self.activar(ANADIR, !ocupado);
-        self.activar(RECUADROS, video && !ocupado);
-        self.activar(BORRAR, video);
+        self.activar(RECUADROS, self.video().is_some() && !ocupado);
+        self.activar(BORRAR, self.elegido.que.is_some());
         self.activar(BORRAR_TODOS, self.videos.len() > 1);
         self.activar(IDOK.0, self.pendiente());
         let aviso = if icono::FALLOS.load(Relaxed) >= icono::MUCHOS_FALLOS {
             icono::no_responde().into()
         } else if ocupado {
             progreso
+        } else if self.no_cabe {
+            if self.giro % 2 == 0 {
+                tr("Este tema solo se puede ver en horizontal.", "This theme can only be shown horizontally.").into()
+            } else {
+                tr("Este tema solo se puede ver en vertical.", "This theme can only be shown vertically.").into()
+            }
         } else if self.falta {
             tr("Este vídeo no está preparado para esa postura: al aplicar se convertirá.", "This video is not ready for that orientation: it will be converted when you apply.").into()
         } else if self.pendiente() {
@@ -300,21 +348,28 @@ fn aplicar(hwnd: HWND) {
     if e.encima != real.encima {
         icono::pedir(Pedido::Datos);
     }
+    let es_tema = e.que.as_deref().is_some_and(tema::es);
     if let Some(v) = e.que.as_ref().filter(|_| visibles != d.visibles) {
         d.visibles = visibles;
         icono::avisar_si(diseno::guardar(v, Some(&d)));
         icono::pedir(Pedido::Colocado(v.clone()));
     }
     if e.que != real.que {
-        icono::pedir(e.que.clone().map_or(Pedido::Panel, Pedido::Video));
+        icono::pedir(e.que.clone().map_or(Pedido::Panel, Pedido::Ver));
     }
-    if giro != d.giro {
+    if es_tema && giro != d.giro {
+        // se mira en cada dibujo: no hace falta pedir nada
+        icono::avisar_si(diseno::guardar(e.que.as_ref().unwrap(), Some(&d.con_giro(giro))));
+    } else if giro != d.giro {
         icono::girar(hwnd, e.que.clone(), giro);
     }
     con(|a| {
         a.real = a.elegido.clone();
         a.espera = Some(Instant::now() + Duration::from_secs(3));
         a.guardado = guardado(&a.elegido.que);
+        if let Some(t) = &a.tema {
+            a.guardado.giro = t.giro(a.guardado.giro);
+        }
     });
     cambiar(|_| ());
 }
@@ -337,17 +392,31 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_COMMAND => {
             let (id, aviso) = ((wp.0 & 0xffff) as i32, (wp.0 >> 16) as u32);
-            let video = || con(|a| a.elegido.que.clone()).flatten();
+            let video = || con(|a| a.video()).flatten();
             match id {
                 LISTA if aviso == LBN_SELCHANGE => {
                     let i = elegido(LB_GETCURSEL);
                     cambiar(|a| {
-                        let que = usize::try_from(i - 1).ok().and_then(|i| a.videos.get(i).cloned());
+                        let que = usize::try_from(i - 1).ok().and_then(|i| a.todos().nth(i).cloned());
                         a.elegir(que);
                     });
                 }
                 ANADIR => icono::anadir(hwnd),
-                BORRAR => icono::borrar(hwnd, video().into_iter().collect()),
+                ANADIR_TEMA => {
+                    if let Some(t) = icono::anadir_tema(hwnd) {
+                        if General::real().que.as_ref() == Some(&t) {
+                            icono::pedir(Pedido::Ver(t.clone())); // puede haber cambiado
+                        }
+                        cambiar(|a| {
+                            a.temas = tema::lista();
+                            a.elegir(Some(t));
+                        });
+                    }
+                }
+                BORRAR => match con(|a| a.elegido.que.clone()).flatten() {
+                    Some(t) if tema::es(&t) => icono::borrar_tema(hwnd, &t),
+                    v => icono::borrar(hwnd, v.into_iter().collect()),
+                },
                 BORRAR_TODOS => icono::borrar(hwnd, con(|a| a.videos.clone()).unwrap_or_default()),
                 RECUADROS => {
                     if let Some(v) = video() {
@@ -357,7 +426,10 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 PARAR => icono::parar(),
                 POSTURA if aviso == CBN_SELCHANGE => {
                     let i = elegido(CB_GETCURSEL) as u8;
-                    cambiar(|a| a.giro = i);
+                    cambiar(|a| {
+                        a.giro = a.tema.as_ref().map_or(i, |t| t.giro(i));
+                        a.no_cabe = a.giro != i;
+                    });
                 }
                 ENCIMA => cambiar(|a| a.elegido.encima ^= true),
                 _ if (VER..VER + 3).contains(&id) => cambiar(|a| a.visibles[(id - VER) as usize] ^= true),
@@ -430,11 +502,12 @@ pub fn abrir() -> Result<()> {
         let grupo = BS_GROUPBOX as u32;
 
         nuevo(b, tr("Qué se ve", "What is shown"), grupo, -1, [0, 0, 300, 322])?;
-        nuevo(w!("LISTBOX"), "", boton | WS_BORDER.0 | WS_VSCROLL.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, LISTA, [14, 24, 272, 170])?;
-        nuevo(b, tr("Añadir vídeo…", "Add video…"), boton, ANADIR, [14, 202, 132, 28])?;
-        nuevo(b, tr("Recuadros…", "Boxes…"), boton, RECUADROS, [154, 202, 132, 28])?;
+        nuevo(w!("LISTBOX"), "", boton | WS_BORDER.0 | WS_VSCROLL.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, LISTA, [14, 24, 272, 138])?;
+        nuevo(b, tr("Añadir vídeo…", "Add video…"), boton, ANADIR, [14, 168, 132, 28])?;
+        nuevo(b, tr("Añadir tema…", "Add theme…"), boton, ANADIR_TEMA, [154, 168, 132, 28])?;
+        nuevo(b, tr("Recuadros del vídeo…", "Video boxes…"), boton, RECUADROS, [14, 202, 272, 28])?;
         nuevo(b, tr("Borrar…", "Delete…"), boton, BORRAR, [14, 236, 132, 28])?;
-        nuevo(b, tr("Borrar todos…", "Delete all…"), boton, BORRAR_TODOS, [154, 236, 132, 28])?;
+        nuevo(b, tr("Borrar vídeos…", "Delete videos…"), boton, BORRAR_TODOS, [154, 236, 132, 28])?;
         nuevo(s, tr("Postura:", "Orientation:"), 0, -1, [14, 284, 80, 22])?;
         // el alto de las listas incluye lo desplegado
         let posturas = nuevo(w!("COMBOBOX"), "", lista, POSTURA, [100, 280, 186, 200])?;
@@ -477,12 +550,15 @@ pub fn abrir() -> Result<()> {
         }
 
         let real = General::real();
-        let d = guardado(&real.que);
+        let (d, que) = (guardado(&real.que), real.que.clone());
         AJUSTES.set(Some(Ajustes {
             hwnd,
             letra,
             controles,
             videos: icono::ESTADO.lock().unwrap().videos.clone(),
+            temas: tema::lista(),
+            tema: None,
+            no_cabe: false,
             elegido: real.clone(),
             real,
             giro: d.giro,
@@ -492,7 +568,7 @@ pub fn abrir() -> Result<()> {
             previa: RgbImage::default(),
             falta: false,
         }));
-        cambiar(|_| ());
+        cambiar(|a| a.elegir(que));
         SetTimer(Some(hwnd), 1, 400, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);

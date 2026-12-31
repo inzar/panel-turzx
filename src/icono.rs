@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Icono junto al reloj de Windows, con un menú para elegir qué sale en la pantalla.
 use crate::diseno::{self, Diseno};
-use crate::{ajustes, recorte};
+use crate::{ajustes, recorte, tema};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
 use panel_turzx::video::{convertir, nombre_seguro};
@@ -22,8 +22,8 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 pub enum Pedido {
     Panel,
-    /// Ruta en la pantalla.
-    Video(String),
+    /// Ruta de un vídeo en la pantalla, o nombre de un tema.
+    Ver(String),
     /// Se ha cambiado la postura del panel.
     Girar,
     /// Poner o quitar la información sobre el vídeo.
@@ -66,6 +66,7 @@ const ANADIR: usize = 3;
 const AJUSTES: usize = 4;
 const PARAR: usize = 5;
 const PRIMERO: usize = 100;
+const TEMAS: usize = 10_000;
 
 /// Una pantalla ancha con tres barras.
 fn dibujo() -> Result<HICON> {
@@ -163,9 +164,42 @@ pub fn pedir(p: Pedido) {
 
 /// Pide un vídeo del PC.
 fn escoger(hwnd: HWND, titulo: &str) -> Option<PathBuf> {
+    pedir_archivo(hwnd, titulo, tr("Vídeos", "Videos"), "*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif")
+}
+
+/// Pide un tema del programa original y lo añade. Devuelve su nombre.
+pub fn anadir_tema(hwnd: HWND) -> Option<String> {
+    let archivo = pedir_archivo(hwnd, tr("Tema del programa original", "Theme from the original program"), tr("Temas", "Themes"), "*.turtheme")?;
+    let (texto, nombre) = match tema::anadir(&archivo) {
+        Ok((nombre, None)) => return Some(nombre),
+        Ok((nombre, Some(faltan))) => (trf!("Tema añadido. Aún no se verá igual que en el original; falta:\n\n{faltan}.", "Theme added. It will not look exactly like the original yet; missing:\n\n{faltan}."), Some(nombre)),
+        Err(e) => (e.to_string(), None),
+    };
+    unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(texto), &HSTRING::from(programa_nombre()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+    nombre
+}
+
+/// Borra la copia de un tema, si se confirma. El archivo del que salió no se toca.
+pub fn borrar_tema(hwnd: HWND, nombre: &str) {
+    let corto = tema::nombre_corto(nombre);
+    let pregunta = HSTRING::from(trf!("¿Quitar el tema «{corto}» del programa?\n\nTu archivo original no se borra.", "Remove the theme “{corto}” from the program?\n\nYour original file is not deleted."));
+    let r = unsafe { MessageBoxW(Some(hwnd), &pregunta, &HSTRING::from(programa_nombre()), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+    if r == IDYES {
+        if ESTADO.lock().unwrap().actual.as_deref() == Some(nombre) {
+            pedir(Pedido::Panel);
+        }
+        // también su vídeo de la pantalla; el nombre solo se sabe antes de borrar el tema
+        if let Some(v) = tema::Tema::abrir(nombre).ok().and_then(|t| t.en_pantalla(nombre)) {
+            pedir(Pedido::Borrar(v));
+        }
+        avisar_si(tema::borrar(nombre));
+        avisar_si(diseno::guardar(nombre, None));
+    }
+}
+
+fn pedir_archivo(hwnd: HWND, titulo: &str, tipos: &str, cuales: &str) -> Option<PathBuf> {
     let titulo = HSTRING::from(titulo);
-    let (tipos, todos) = tr(("Vídeos", "Todos los archivos"), ("Videos", "All files"));
-    let filtro = HSTRING::from(format!("{tipos}\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.gif\0{todos}\0*.*\0"));
+    let filtro = HSTRING::from(format!("{tipos}\0{cuales}\0{}\0*.*\0", tr("Todos los archivos", "All files")));
     let mut ruta = [0u16; 4096];
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -228,6 +262,11 @@ fn preparar(origen: PathBuf, diseno: Diseno) {
         }
         CONVIRTIENDO.store(false, Relaxed);
     });
+}
+
+/// Para enseñar el progreso en la ventana de ajustes. False si ya lo estaba usando un vídeo que se añade.
+pub fn ocupar() -> bool {
+    !ANADIENDO.swap(true, Relaxed)
 }
 
 /// Ya no hace falta el archivo convertido: se puede añadir otro vídeo.
@@ -295,7 +334,7 @@ pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
     }
     if let Some(v) = diseno::version(&videos, &ruta, giro) {
         return match diseno::guardar(&v, Some(&diseno::leer(&v).con_giro(giro))) {
-            Ok(()) => pedir(Pedido::Video(v)),
+            Ok(()) => pedir(Pedido::Ver(v)),
             Err(e) => avisar(&e.to_string()),
         };
     }
@@ -338,7 +377,7 @@ fn etiqueta(ruta: &str) -> String {
 }
 
 pub fn nombre_corto(ruta: &str) -> &str {
-    ruta.rsplit('/').next().unwrap_or(ruta).trim_end_matches(".mp4")
+    tema::nombre_corto(ruta.rsplit('/').next().unwrap_or(ruta)).trim_end_matches(".mp4")
 }
 
 fn poner(hwnd: HWND) {
@@ -366,7 +405,17 @@ fn menu(hwnd: HWND) -> Result<()> {
                 for (i, v) in e.videos.iter().enumerate() {
                     AppendMenuW(videos, marca(e.actual.as_ref() == Some(v)), PRIMERO + i, &HSTRING::from(etiqueta(v)))?;
                 }
-                AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
+                let si = e.actual.as_deref().is_some_and(|v| !tema::es(v));
+                AppendMenuW(m, MF_POPUP | marca(si), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
+            }
+            let puestos = tema::lista();
+            if !puestos.is_empty() {
+                let temas = CreatePopupMenu()?;
+                for (i, t) in puestos.iter().enumerate() {
+                    AppendMenuW(temas, marca(e.actual.as_ref() == Some(t)), TEMAS + i, &HSTRING::from(etiqueta(t)))?;
+                }
+                let si = e.actual.as_deref().is_some_and(tema::es);
+                AppendMenuW(m, MF_POPUP | marca(si), temas.0 as usize, &HSTRING::from(tr("Tema", "Theme")))?;
             }
         }
         AppendMenuW(m, MF_SEPARATOR, 0, None)?;
@@ -408,11 +457,16 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             ANADIR => anadir(hwnd),
             AJUSTES => abrir_ajustes(),
             PARAR => parar(),
+            n if n >= TEMAS => {
+                if let Some(t) = tema::lista().into_iter().nth(n - TEMAS) {
+                    pedir(Pedido::Ver(t));
+                }
+            }
             n => {
                 // shortcut: si la lista cambia con el menú abierto puede salir otro vídeo; guardar la del menú si molesta
                 let v = n.checked_sub(PRIMERO).and_then(|i| ESTADO.lock().unwrap().videos.get(i).cloned());
                 if let Some(v) = v {
-                    pedir(Pedido::Video(v));
+                    pedir(Pedido::Ver(v));
                 }
             }
         },

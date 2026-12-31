@@ -23,6 +23,8 @@ identifica como `chs_88inch.dev1_rom1.90`.
   de CPU y GPU, memoria, discos, internet y volumen. En horizontal o en vertical.
 - **Vídeos de fondo:** los convierte, los sube a la pantalla (o a su tarjeta SD) y los reproduce en bucle.
 - **Editor:** eliges qué franja del vídeo se ve, y mueves, estiras u ocultas la hora, los datos y la música.
+- **Temas del programa original:** abre los archivos `.turtheme` de 8,8" que ya tengas, con datos reales. De momento,
+  fondo, vídeo, textos, barras y círculos. Junta el tema, su vídeo y sus letras en un solo archivo.
 - **Ventana de ajustes:** todas las opciones, con una vista previa antes de aplicarlas. Se abre desde el icono junto al reloj.
 - Escribe títulos en japonés, coreano y chino con las fuentes que ya trae Windows.
 
@@ -65,8 +67,9 @@ Queda en `target\release\panel-turzx.exe`.
 
 Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedaría; en la pantalla no cambia hasta pulsar
 **Aplicar**. Con el botón derecho sale un menú corto para cambiar de vídeo o salir.
+Al volver a abrirse, el programa sigue con lo último que se veía.
 
-- **Qué se ve:** el panel o un vídeo. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
+- **Qué se ve:** el panel, un vídeo o un tema. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
 - **Sobre el vídeo:** si se ve la hora, los datos y la música.
 - **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.
@@ -75,7 +78,8 @@ Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedar�
 
 En el editor, los recuadros se alinean solos; con Mayús se mueven libres.
 
-Los ajustes se guardan en `%LOCALAPPDATA%\panel-turzx`.
+Los ajustes se guardan en `%LOCALAPPDATA%\panel-turzx`, y los temas en su carpeta `temas`. Esos `.turtheme` ya lo llevan todo
+dentro: se pueden copiar a otro PC y añadirlos allí sin más archivos.
 
 El programa sale en español si Windows está en español, y en inglés en los demás casos. Para forzar uno, pon la
 variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
@@ -83,7 +87,10 @@ variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
 ## Límites conocidos
 
 - Mientras sube un vídeo, la pantalla se queda quieta, y la subida no se puede cancelar.
-- Al reiniciar se ve el panel, no el último vídeo.
+- En los temas, los FPS y el tiempo que hace salen como «--». El ventilador de la CPU y la bomba de agua necesitan activar la placa
+  base en LibreHardwareMonitor (*File → Hardware → Motherboard*), y la temperatura del disco, que sea NVMe.
+- De los temas aún no se ven las agujas, gráficas ni algunas animaciones; al añadir uno se avisa de lo que
+  falta. Los temas y sus letras no vienen con el programa: son de sus autores.
 - Los vídeos se reproducen sin sonido.
 - `espejo.exe`, que copia una ventana en la pantalla, es experimental.
 

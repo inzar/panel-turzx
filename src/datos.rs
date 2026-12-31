@@ -2,22 +2,28 @@
 //! Lecturas del PC: CPU, RAM, GPU, red, discos, volumen y lo que suena.
 use image::{RgbImage, imageops::FilterType};
 use std::ffi::c_void;
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Sesiones,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Estado,
 };
 use windows::Storage::Streams::{Buffer, DataReader, IRandomAccessStreamReference, InputStreamOptions};
-use windows::Win32::Foundation::FILETIME;
+use windows::Win32::Foundation::{FILETIME, HANDLE};
+use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::core::{HSTRING, s, w};
 
@@ -41,10 +47,71 @@ impl Cpu {
     }
 }
 
-pub fn ram() -> Option<f64> {
+pub struct Ram {
+    pub uso: f64,
+    /// En MB.
+    pub usada: f64,
+    pub libre: f64,
+}
+
+pub fn ram() -> Option<Ram> {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
-    Some(m.dwMemoryLoad as f64)
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    Some(Ram { uso: m.dwMemoryLoad as f64, usada: mb(m.ullTotalPhys.saturating_sub(m.ullAvailPhys)), libre: mb(m.ullAvailPhys) })
+}
+
+/// La memoria instalada, en GB.
+pub fn ram_instalada() -> Option<u64> {
+    let mut kb = 0;
+    unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }.ok()?;
+    Some(kb >> 20)
+}
+
+/// "Ryzen 7 7800X3D".
+pub fn modelo_cpu() -> Option<String> {
+    let (mut texto, mut n) = ([0u16; 128], 256);
+    let clave = w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, clave, w!("ProcessorNameString"), RRF_RT_REG_SZ, None, Some(texto.as_mut_ptr().cast()), Some(&mut n)) }.ok().ok()?;
+    Some(sin_adornos(&hasta_cero(&texto)))
+}
+
+/// La gráfica del monitor principal: "Radeon RX 9070 XT".
+pub fn modelo_gpu() -> Option<String> {
+    (0..).map_while(|i| {
+        let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        unsafe { EnumDisplayDevicesW(None, i, &mut d, 0) }.as_bool().then_some(d)
+    })
+    .find(|d| d.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE))
+    .map(|d| sin_adornos(&hasta_cero(&d.DeviceString)))
+}
+
+fn hasta_cero(t: &[u16]) -> String {
+    String::from_utf16_lossy(t.split(|c| *c == 0).next().unwrap_or_default())
+}
+
+/// Sin la marca ni lo que alarga el nombre, como en el programa original.
+fn sin_adornos(nombre: &str) -> String {
+    let mut n = nombre.replace("(R)", "").replace("(TM)", "");
+    n.truncate(n.find(" @ ").or(n.find(" with ")).unwrap_or(n.len()));
+    let sobra = |p: &str| ["AMD", "Intel", "NVIDIA", "CPU", "Processor"].contains(&p) || p.ends_with("-Core");
+    n.split_whitespace().filter(|p| !sobra(p)).collect::<Vec<_>>().join(" ")
+}
+
+/// Temperatura del disco de Windows. Solo los NVMe la dan sin ser administrador.
+pub fn temperatura_disco() -> Option<f64> {
+    let letra = std::env::var("SystemDrive").ok()?;
+    let disco = OpenOptions::new().access_mode(0).share_mode(3).open(format!("\\\\.\\{letra}")).ok()?;
+    // STORAGE_PROPERTY_QUERY con STORAGE_PROTOCOL_SPECIFIC_DATA: el informe de salud de NVMe, de 512 bytes
+    let mut d = [0u8; 8 + 40 + 512];
+    for (i, v) in [50u32, 0, 3, 2, 2, 0, 40, 512].into_iter().enumerate() {
+        d[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let (p, n, mut leidos) = (d.as_mut_ptr().cast::<c_void>(), d.len() as u32, 0);
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2d1400;
+    unsafe { DeviceIoControl(HANDLE(disco.as_raw_handle()), IOCTL_STORAGE_QUERY_PROPERTY, Some(p), n, Some(p), n, Some(&mut leidos), None) }.ok()?;
+    let kelvin = u16::from_le_bytes([d[49], d[50]]);
+    (leidos == n && kelvin > 0).then(|| kelvin as f64 - 273.0)
 }
 
 unsafe extern "C" {
@@ -77,6 +144,9 @@ pub struct Gpu {
     pub mhz: Option<f64>,
     pub vatios: Option<f64>,
     pub ventilador: Option<f64>,
+    /// Vueltas por minuto.
+    pub vueltas: Option<f64>,
+    pub voltios: Option<f64>,
 }
 
 impl Radeon {
@@ -103,20 +173,22 @@ impl Radeon {
         if unsafe { (self.consultar)(self.ctx, self.indice, d.as_mut_ptr()) } != 0 {
             return Gpu::default();
         }
-        // índices de ADLSensorType: INFO_ACTIVITY_GFX, TEMPERATURE_EDGE, CLK_GFXCLK, ASIC_POWER o BOARD_POWER, y FAN_PERCENTAGE
+        // índices de ADLSensorType: INFO_ACTIVITY_GFX, TEMPERATURE_EDGE, CLK_GFXCLK, ASIC_POWER o BOARD_POWER, FAN_PERCENTAGE,
+        // FAN_RPM y GFX_VOLTAGE (en mV)
         let sensor = |s: usize| (d[1 + 2 * s] != 0).then(|| d[2 + 2 * s] as f64);
-        Gpu { uso: sensor(19), temp: sensor(8), mhz: sensor(1), vatios: sensor(23).or(sensor(73)), ventilador: sensor(15) }
+        Gpu { uso: sensor(19), temp: sensor(8), mhz: sensor(1), vatios: sensor(23).or(sensor(73)), ventilador: sensor(15), vueltas: sensor(14), voltios: sensor(21).map(|v| v / 1e3) }
     }
 
-    /// Parte ocupada de la memoria, en %.
-    pub fn memoria(&self) -> Option<f64> {
+    /// Memoria ocupada: en % y en MB.
+    pub fn memoria(&self) -> Option<(f64, f64)> {
         let (ocupada, capacidad) = self.memoria?;
         let (mut usada, mut c) = (0, [0; 34]); // ADLMemoryInfo: tamaño, 256 letras y ancho de banda
         let bien = unsafe { ocupada(self.ctx, self.indice, &mut usada) == 0 && capacidad(self.ctx, self.indice, &mut c) == 0 };
         let parte = |unidad: f64| 100.0 * usada as f64 * unidad / c[0] as f64;
         // según ADL son MB, pero la RX 9070 da páginas de 4 KB: en MB no cabrían en la tarjeta
         let mb = parte(1_048_576.0);
-        (bien && c[0] > 0).then(|| if mb > 100.0 { parte(4096.0) } else { mb })
+        let uso = if mb > 100.0 { parte(4096.0) } else { mb };
+        (bien && c[0] > 0).then(|| (uso, uso / 100.0 * c[0] as f64 / 1_048_576.0))
     }
 }
 
@@ -139,14 +211,35 @@ impl Sensores {
 
     /// Un sensor de la CPU, por su tipo en inglés y su nombre.
     pub fn valor(&self, tipo: &str, nombre: &str) -> Option<f64> {
-        fn buscar(nodo: &serde_json::Value, tipo: &str, nombre: &str) -> Option<f64> {
-            if nodo["Text"] == nombre && nodo["SensorId"].as_str().is_some_and(|s| s.contains("cpu/") && s.contains(tipo)) {
-                return nodo["Value"].as_str()?.split_whitespace().next()?.replace(',', ".").parse().ok();
-            }
-            nodo["Children"].as_array()?.iter().find_map(|n| buscar(n, tipo, nombre))
-        }
-        buscar(&self.0, tipo, nombre)
+        buscar(&self.0, &|id, n| n == nombre && id.contains("cpu/") && id.contains(tipo))
     }
+
+    /// Vueltas por minuto del ventilador de la CPU; hay que activar la placa base en LibreHardwareMonitor.
+    pub fn ventilador(&self) -> Option<f64> {
+        let gira = |id: &str| id.contains("/lpc/") && id.contains("/fan/");
+        // si la placa no les pone nombre, el primer conector suele ser el de la CPU
+        buscar(&self.0, &|id, n| gira(id) && n.contains("CPU")).or_else(|| buscar(&self.0, &|id, _| gira(id)))
+    }
+}
+
+impl Sensores {
+    /// También de la placa base.
+    pub fn bomba(&self) -> Option<f64> {
+        buscar(&self.0, &|id, n| id.contains("/lpc/") && id.contains("/fan/") && n.contains("Pump"))
+    }
+
+    /// El que mide la placa base o, si no se ve, el que pide la CPU.
+    pub fn voltaje(&self) -> Option<f64> {
+        buscar(&self.0, &|id, n| id.contains("/lpc/") && id.contains("/voltage/") && n == "Vcore").or_else(|| self.valor("voltage", "Core #1 VID"))
+    }
+}
+
+/// El primer sensor que cumpla, por su identificador y su nombre.
+fn buscar(nodo: &serde_json::Value, es: &dyn Fn(&str, &str) -> bool) -> Option<f64> {
+    if nodo["SensorId"].as_str().is_some_and(|id| es(id, nodo["Text"].as_str().unwrap_or_default())) {
+        return nodo["Value"].as_str()?.split_whitespace().next()?.replace(',', ".").parse().ok();
+    }
+    nodo["Children"].as_array()?.iter().find_map(|n| buscar(n, es))
 }
 
 /// Bytes por segundo entre una llamada y la siguiente.
@@ -254,4 +347,24 @@ pub fn que_suena(gestor: &Sesiones) -> windows::core::Result<Musica> {
         total: t.EndTime()?.Duration as f64 / 1e7,
         leido: t.LastUpdatedTime()?.UniversalTime,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nombres_y_ventiladores() {
+        assert_eq!(sin_adornos("AMD Ryzen 7 7800X3D 8-Core Processor           "), "Ryzen 7 7800X3D");
+        assert_eq!(sin_adornos("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), "Core i7-9700K");
+        assert_eq!(sin_adornos("AMD Ryzen 7 7735H with Radeon Graphics"), "Ryzen 7 7735H");
+        let s = |nombre: &str| {
+            let fan = |i: u32, t: &str, v: &str| serde_json::json!({ "Text": t, "SensorId": format!("/lpc/nct6799d/0/fan/{i}"), "Value": v, "Children": [] });
+            let cpu = serde_json::json!({ "Text": "Package", "SensorId": "/amdcpu/0/power/0", "Value": "27,9 W", "Children": [] });
+            Sensores(serde_json::json!({ "Text": "Sensor", "Children": [cpu, fan(0, "Fan #1", "800 RPM"), fan(1, nombre, "1200 RPM")] }))
+        };
+        assert_eq!((s("CPU Fan").ventilador(), s("Fan #2").ventilador()), (Some(1200.0), Some(800.0)));
+        assert_eq!((s("Pump Fan #1").bomba(), s("CPU Fan").bomba(), s("x").voltaje()), (Some(1200.0), None, None));
+        assert_eq!((s("x").valor("power", "Package"), s("x").valor("clock", "Package")), (Some(27.9), None));
+    }
 }

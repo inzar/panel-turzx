@@ -1,33 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Los datos del PC que se pueden enseñar, cuáles se han elegido y sus lecturas.
-use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, iniciar_com, ram, volumen};
+use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
 use panel_turzx::idioma::{espanol, tr};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::AtomicU64;
 
 // El número de cada dato es su bit en lo que se guarda en el PC: no cambiar los que ya hay.
-const CPU: u32 = 0;
-const CPU_TEMP: u32 = 1;
-const CPU_GHZ: u32 = 2;
-const CPU_W: u32 = 3;
-const GPU: u32 = 4;
-const GPU_TEMP: u32 = 5;
-const GPU_GHZ: u32 = 6;
-const GPU_W: u32 = 7;
-const GPU_VENT: u32 = 8;
-const VRAM: u32 = 9;
-const RAM: u32 = 10;
-const BAJADA: u32 = 11;
-const SUBIDA: u32 = 12;
-const VOLUMEN: u32 = 13;
+pub const CPU: u32 = 0;
+pub const CPU_TEMP: u32 = 1;
+pub const CPU_GHZ: u32 = 2;
+pub const CPU_W: u32 = 3;
+pub const GPU: u32 = 4;
+pub const GPU_TEMP: u32 = 5;
+pub const GPU_GHZ: u32 = 6;
+pub const GPU_W: u32 = 7;
+pub const GPU_VENT: u32 = 8;
+pub const VRAM: u32 = 9;
+pub const RAM: u32 = 10;
+pub const BAJADA: u32 = 11;
+pub const SUBIDA: u32 = 12;
+pub const VOLUMEN: u32 = 13;
+/// Estos solo salen en los temas; no están en el catálogo. Memorias en MB, ventiladores en vueltas por minuto.
+pub const RAM_MB: u32 = 14;
+pub const RAM_LIBRE: u32 = 15;
+pub const RAM_GB: u32 = 16;
+pub const VRAM_MB: u32 = 17;
+pub const CPU_V: u32 = 18;
+pub const GPU_V: u32 = 19;
+pub const CPU_VENT: u32 = 20;
+pub const GPU_VUELTAS: u32 = 21;
+pub const DISCO_TEMP: u32 = 22;
+pub const BOMBA: u32 = 23;
 /// Más la letra: C: es 34.
-const DISCOS: u32 = 32;
+pub const DISCOS: u32 = 32;
 
 pub const DE_SERIE: u64 = 1 << CPU | 1 << CPU_TEMP | 1 << GPU | 1 << GPU_TEMP | 1 << RAM;
 /// Lo cambia solo el hilo del panel.
 pub static VISTOS: AtomicU64 = AtomicU64::new(DE_SERIE);
 
 pub struct Dato {
+    pub id: u32,
+    /// None si no se puede leer.
+    pub valor: Option<f64>,
     pub nombre: String,
     pub texto: String,
     /// Lo llena que va la barra, de 0 a 1. Sin barra si no hay un máximo con que comparar.
@@ -52,7 +66,7 @@ pub fn esta(vistos: u64, id: u32) -> bool {
 }
 
 fn elegidos(vistos: u64) -> impl Iterator<Item = u32> {
-    catalogo().iter().copied().filter(move |&id| esta(vistos, id))
+    catalogo().iter().copied().chain(RAM_MB..=BOMBA).filter(move |&id| esta(vistos, id))
 }
 
 /// Cuántos se ven y el ancho que necesita cada uno a escala 1.
@@ -114,6 +128,13 @@ fn dato(id: u32, valor: Option<f64>) -> Dato {
         BAJADA => (tr("BAJADA", "DOWN"), "B/s", nunca, nunca),
         SUBIDA => (tr("SUBIDA", "UP"), "B/s", nunca, nunca),
         VOLUMEN => (tr("VOLUMEN", "VOLUME"), "%", 100.0, nunca),
+        // estos no enseñan nombre; de los ventiladores no se sabe el máximo, y se pone uno habitual
+        RAM_MB | RAM_LIBRE => ("", "MB", 1024.0 * ram_instalada().unwrap_or(16) as f64, nunca),
+        RAM_GB => ("", "GB", ram_instalada().unwrap_or(16) as f64, nunca),
+        VRAM_MB => ("", "MB", 16_384.0, nunca),
+        CPU_V | GPU_V => ("", "V", 1.5, nunca),
+        CPU_VENT | GPU_VUELTAS | BOMBA => ("", "rpm", 3000.0, nunca),
+        DISCO_TEMP => ("", "°C", 100.0, nunca),
         _ => (tr("DISCO", "DISK"), "%", 100.0, 90.0),
     };
     let texto = match (valor, unidad) {
@@ -126,6 +147,8 @@ fn dato(id: u32, valor: Option<f64>) -> Dato {
     };
     let v = valor.unwrap_or(0.0);
     Dato {
+        id,
+        valor,
         nombre: if id >= DISCOS { format!("{nombre} {}:", letra(id)) } else { nombre.into() },
         texto,
         parte: maximo.is_finite().then_some(v / maximo),
@@ -148,6 +171,14 @@ pub fn ejemplo(vistos: u64) -> Vec<Dato> {
                 RAM => 63.0,
                 BAJADA => 12.4e6,
                 SUBIDA => 850e3,
+                RAM_MB => 10_080.0,
+                RAM_LIBRE => 5_920.0,
+                RAM_GB => 9.8,
+                VRAM_MB => 3250.0,
+                CPU_V => 1.1,
+                GPU_V => 0.85,
+                CPU_VENT | GPU_VUELTAS | BOMBA => 1150.0,
+                DISCO_TEMP => 41.0,
                 _ => 48.0,
             };
             dato(id, Some(v))
@@ -170,13 +201,13 @@ impl Lector {
         l
     }
 
-    /// Los que se ven. Solo consulta lo que hace falta.
-    pub fn leer(&mut self) -> Vec<Dato> {
-        let vistos = VISTOS.load(Relaxed);
-        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W].iter().any(|&id| esta(vistos, id)).then(Sensores::leer).flatten();
+    /// Los que se piden. Solo consulta lo que hace falta.
+    pub fn leer(&mut self, vistos: u64) -> Vec<Dato> {
+        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA].iter().any(|&id| esta(vistos, id)).then(Sensores::leer).flatten();
         let sensor = |tipo: &str, nombre: &str| sensores.as_ref()?.valor(tipo, nombre);
         let gpu = self.gpu.as_ref().map(Radeon::leer).unwrap_or_default();
-        let (uso, red) = (self.cpu.leer(), self.red.leer());
+        let vram = self.gpu.as_ref().and_then(Radeon::memoria);
+        let (uso, red, ram) = (self.cpu.leer(), self.red.leer(), ram());
         elegidos(vistos)
             .map(|id| {
                 let v = match id {
@@ -189,11 +220,21 @@ impl Lector {
                     GPU_GHZ => gpu.mhz.map(|v| v / 1e3),
                     GPU_W => gpu.vatios,
                     GPU_VENT => gpu.ventilador,
-                    VRAM => self.gpu.as_ref().and_then(Radeon::memoria),
-                    RAM => ram(),
+                    VRAM => vram.map(|v| v.0),
+                    RAM => ram.as_ref().map(|r| r.uso),
                     BAJADA => red.map(|r| r.0),
                     SUBIDA => red.map(|r| r.1),
                     VOLUMEN => volumen().ok(),
+                    RAM_MB => ram.as_ref().map(|r| r.usada),
+                    RAM_LIBRE => ram.as_ref().map(|r| r.libre),
+                    RAM_GB => ram.as_ref().map(|r| r.usada / 1024.0),
+                    VRAM_MB => vram.map(|v| v.1),
+                    CPU_V => sensores.as_ref().and_then(Sensores::voltaje),
+                    GPU_V => gpu.voltios,
+                    CPU_VENT => sensores.as_ref().and_then(Sensores::ventilador),
+                    GPU_VUELTAS => gpu.vueltas,
+                    BOMBA => sensores.as_ref().and_then(Sensores::bomba),
+                    DISCO_TEMP => temperatura_disco(),
                     _ => disco(letra(id)),
                 };
                 dato(id, v)
@@ -233,11 +274,10 @@ mod tests {
     #[test]
     #[ignore]
     fn lecturas() {
-        VISTOS.store(u64::MAX, Relaxed);
         let mut l = Lector::new();
         std::thread::sleep(std::time::Duration::from_secs(1));
         let t = std::time::Instant::now();
-        let d = l.leer();
+        let d = l.leer(u64::MAX);
         println!("en {:?}", t.elapsed());
         d.iter().for_each(|d| println!("{:12} {:12} {:?} {}", d.nombre, d.texto, d.parte, d.alerta));
     }

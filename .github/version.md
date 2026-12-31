@@ -4,11 +4,13 @@ Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL
 
 **Novedades:**
 
-- **Ventana de ajustes** con todas las opciones y una vista previa: la pantalla no cambia hasta pulsar *Aplicar*. Se abre
-  con un clic en el icono; con el botón derecho sale un menú corto.
-- **Arreglado:** al suspender el PC, la pantalla se quedaba colgada y había que desenchufarla. Ahora se apaga con el PC y
-  vuelve sola, en unos 20 segundos.
-- Si la pantalla deja de responder, el programa avisa.
+- **Temas del programa original:** *Añadir tema…* abre los `.turtheme` de 8,8" que ya tengas, con su vídeo de fondo, textos,
+  barras, círculos y los datos de tu PC. Junta el tema, su vídeo y sus letras en un solo archivo.
+- **Datos nuevos en los temas:** memoria en MB, voltajes, modelos de CPU y gráfica, ventiladores y temperatura del disco.
+- Al abrirse, el programa sigue con lo último que se veía.
+
+Este programa no incluye temas ni letras: son de sus autores. Aún no se ven las agujas ni las gráficas, ni los FPS y el tiempo
+que hace. El ventilador de la CPU necesita activar la placa base en LibreHardwareMonitor (*File → Hardware → Motherboard*).
 
 Los datos de la gráfica son solo para AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
 
@@ -30,11 +32,13 @@ Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-
 
 **What is new:**
 
-- **Settings window** with every option and a preview: the screen does not change until you press *Apply*. Click the icon
-  to open it; right-click for a short menu.
-- **Fixed:** the screen hung when the PC went to sleep and had to be unplugged. It now turns off with the PC and comes
-  back on its own, in about 20 seconds.
-- The program warns you if the screen stops responding.
+- **Themes from the original program:** *Add theme…* opens the 8.8" `.turtheme` files you already have, with their background
+  video, texts, bars, circles and your PC stats. It puts the theme, its video and its fonts in a single file.
+- **New stats in themes:** memory in MB, voltages, CPU and GPU models, fans and disk temperature.
+- When it opens, the program goes back to what was last shown.
+
+No themes or fonts are included: they belong to their authors. Hands, line charts, FPS and the weather are not shown yet. The CPU
+fan needs the motherboard enabled in LibreHardwareMonitor (*File → Hardware → Motherboard*).
 
 GPU stats are for AMD only. CPU stats other than usage need LibreHardwareMonitor and have been tested with a Ryzen.
 

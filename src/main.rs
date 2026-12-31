@@ -16,17 +16,20 @@ mod datos;
 mod diseno;
 mod icono;
 mod medidas;
+mod nrbf;
 mod recorte;
+mod tema;
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, PxScaleFont, ScaleFont, point};
 use datos::{Musica, que_suena};
 use diseno::{Diseno, MUSICA, Reproductor};
 use icono::Pedido;
 use medidas::{Dato, Lector};
-use image::{Rgb, RgbImage, imageops};
+use image::{Pixel, Rgb, RgbImage, RgbaImage, imageops};
 use panel_turzx::idioma::tr;
-use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios, opacidad};
+use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, Imagen, MAX_PARCIAL, Pantalla, cambios, opacidad};
 use panel_turzx::trf;
+use tema::Tema;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering::Relaxed;
@@ -67,7 +70,11 @@ struct Letras {
 }
 
 fn fuente(nombre: &str, tam: f32) -> Res<Letra> {
-    let f = FontVec::try_from_vec(std::fs::read(format!("C:/Windows/Fonts/{nombre}.ttf"))?)?;
+    letra(std::fs::read(format!("C:/Windows/Fonts/{nombre}.ttf"))?, tam)
+}
+
+fn letra(archivo: Vec<u8>, tam: f32) -> Res<Letra> {
+    let f = FontVec::try_from_vec_and_index(archivo, 0)?;
     // ab_glyph mide de ascendente a descendente; el tamaño de letra habitual es el del cuadratín
     let escala = tam * f.height_unscaled() / f.units_per_em().ok_or("fuente sin tamaño")?;
     Ok(f.into_scaled(PxScale::from(escala)))
@@ -231,17 +238,20 @@ fn barra(img: &mut RgbImage, x0: i32, x1: i32, y: i32, alto: i32, parte: f64, co
     }
 }
 
-/// "miércoles, 30 de diciembre" o "Wednesday, December 30".
-fn fecha(ahora: &SYSTEMTIME) -> String {
-    let dias = tr(
+fn dias() -> [&'static str; 7] {
+    tr(
         ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"],
         ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-    );
+    )
+}
+
+/// "miércoles, 30 de diciembre" o "Wednesday, December 30".
+fn fecha(ahora: &SYSTEMTIME) -> String {
     let meses = tr(
         ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
         ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
     );
-    let (dia, mes, n) = (dias[ahora.wDayOfWeek as usize], meses[ahora.wMonth as usize - 1], ahora.wDay);
+    let (dia, mes, n) = (dias()[ahora.wDayOfWeek as usize], meses[ahora.wMonth as usize - 1], ahora.wDay);
     trf!("{dia}, {n} de {mes}", "{dia}, {mes} {n}")
 }
 
@@ -339,12 +349,33 @@ impl Capa {
     }
 
     fn girar(&self, img: RgbImage) -> RgbImage {
-        match self.diseno.giro {
-            0 => img,
-            1 => imageops::rotate90(&img),
-            2 => imageops::rotate180(&img),
-            _ => imageops::rotate270(&img),
-        }
+        girar(img, self.diseno.giro)
+    }
+}
+
+/// De como se mira a la imagen horizontal de la pantalla.
+fn girar<P: Pixel<Subpixel = u8> + 'static>(img: Imagen<P>, giro: u8) -> Imagen<P> {
+    match giro {
+        0 => img,
+        1 => imageops::rotate90(&img),
+        2 => imageops::rotate180(&img),
+        _ => imageops::rotate270(&img),
+    }
+}
+
+/// Lo que se pide ver: un vídeo, un tema del PC o, con None, el panel. Si el tema no se puede abrir, avisa y va el panel.
+fn preparar(que: Option<String>) -> Res<(Option<Puesto>, Option<(String, Tema)>)> {
+    match que {
+        Some(n) if tema::es(&n) => match Tema::abrir(&n) {
+            Ok(t) if t.video.is_some() => Ok((Some(Puesto { tema: Some(t), ..Puesto::new(n)? }), None)),
+            Ok(t) => Ok((None, Some((n, t)))),
+            Err(e) => {
+                icono::avisar(&trf!("No se puede abrir el tema: {e}", "Cannot open the theme: {e}"));
+                Ok((None, None))
+            }
+        },
+        Some(v) => Ok((Some(Puesto::new(v)?), None)),
+        None => Ok((None, None)),
     }
 }
 
@@ -403,7 +434,7 @@ fn panel(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Cap
     img
 }
 
-fn enviar_cambios(p: &mut Pantalla, anterior: &RgbImage, actual: &RgbImage) -> std::io::Result<u32> {
+fn enviar_cambios<P: Pixel<Subpixel = u8> + PartialEq>(p: &mut Pantalla, anterior: &Imagen<P>, actual: &Imagen<P>) -> std::io::Result<u32> {
     let mut enviados = 0;
     for zona in ZONAS.into_iter().filter_map(|z| cambios(anterior, actual, z)) {
         p.parcial(actual, zona)?;
@@ -416,7 +447,7 @@ fn enviar(pantalla: &mut Option<Pantalla>, anterior: &RgbImage, actual: &RgbImag
     let Some(p) = pantalla else {
         let p = pantalla.insert(Pantalla::new()?);
         p.completa(actual)?;
-        icono::ESTADO.lock().unwrap().videos = p.videos()?;
+        icono::ESTADO.lock().unwrap().videos = lista(p)?;
         return Ok(0);
     };
     enviar_cambios(p, anterior, actual)
@@ -434,7 +465,13 @@ fn esperar(pantalla: &mut Option<Pantalla>, e: std::io::Error) {
 
 /// Lo que hay puesto cuando se ve un vídeo.
 struct Puesto {
+    /// Del vídeo en la pantalla o, si es el fondo de un tema, el nombre del tema.
     ruta: String,
+    tema: Option<Tema>,
+    /// Lo que `encima`, si es un tema.
+    encima_tema: Option<RgbaImage>,
+    /// Postura del tema cuando se empezó a reproducir.
+    giro: u8,
     capa: Capa,
     /// Lo último que se dibujó encima; None si hay que mandarlo entero.
     encima: Option<RgbImage>,
@@ -443,20 +480,42 @@ struct Puesto {
 
 impl Puesto {
     fn new(ruta: String) -> Res<Self> {
-        Ok(Puesto { capa: Capa::new(diseno::leer(&ruta))?, ruta, encima: None, cuadros: 0 })
+        Ok(Puesto { capa: Capa::new(diseno::leer(&ruta))?, ruta, tema: None, encima_tema: None, giro: 0, encima: None, cuadros: 0 })
     }
 
     /// Mantiene el vídeo en marcha y al día lo de encima. Error si la pantalla no responde o se ha parado.
     fn vigilar(&mut self, pantalla: &mut Option<Pantalla>, datos: Option<&[Dato]>, musica: Option<&Musica>) -> std::io::Result<()> {
+        let giro = self.tema.as_ref().map_or(0, |t| t.giro(diseno::leer(&self.ruta).giro));
+        if giro != self.giro {
+            *pantalla = None; // hay que darle la vuelta al vídeo
+            self.giro = giro;
+        }
         if pantalla.is_none() {
             let mut p = Pantalla::new()?;
-            p.reproducir(&self.ruta, self.capa.diseno.giro != self.capa.diseno.archivo)?;
+            if icono::ESTADO.lock().unwrap().videos.is_empty() {
+                let videos = lista(&mut p)?; // al arrancar con un vídeo aún no se ha pedido la lista
+                icono::ESTADO.lock().unwrap().videos = videos;
+            }
+            match &self.tema {
+                Some(t) => {
+                    let video = subir_de_tema(&mut p, &self.ruta, t)?;
+                    p.reproducir(&video, giro != t.giro_del_video())?;
+                }
+                None => p.reproducir(&self.ruta, self.capa.diseno.giro != self.capa.diseno.archivo)?,
+            }
             *pantalla = Some(p);
-            self.encima = None;
+            (self.encima, self.encima_tema) = (None, None);
             self.cuadros = u64::MAX; // la primera lectura puede ser 0
         }
         let p = pantalla.as_mut().unwrap();
-        if let Some(datos) = datos {
+        if let Some(t) = &self.tema {
+            let img = girar(t.encima(&unsafe { GetLocalTime() }, datos.unwrap_or_default()), giro);
+            match &self.encima_tema {
+                Some(antes) => drop(enviar_cambios(p, antes, &img)?),
+                None => p.completa(&img)?,
+            }
+            self.encima_tema = Some(img);
+        } else if let Some(datos) = datos {
             let img = self.capa.dibujar(&unsafe { GetLocalTime() }, datos, musica);
             let zonas = Some(self.capa.diseno.encima(musica.is_some()));
             if p.encima != zonas {
@@ -487,18 +546,56 @@ fn conectada(pantalla: &mut Option<Pantalla>) -> std::io::Result<&mut Pantalla> 
 
 fn borrar(pantalla: &mut Option<Pantalla>, ruta: &str) -> std::io::Result<()> {
     let p = conectada(pantalla)?;
+    let completa;
+    let ruta = if ruta.contains('/') {
+        ruta
+    } else {
+        // el de un tema, que quizá no se llegó a subir
+        let Some(r) = buscar_subido(p, ruta)? else { return Ok(()) };
+        completa = r;
+        &completa
+    };
     p.borrar(ruta)?;
     let _ = diseno::guardar(ruta, None); // si queda escrito no molesta
     let _ = std::fs::remove_file(diseno::vista(ruta));
-    icono::ESTADO.lock().unwrap().videos = p.videos()?;
+    icono::ESTADO.lock().unwrap().videos = lista(p)?;
     Ok(())
 }
 
 /// Sube un vídeo ya convertido y devuelve su ruta en la pantalla.
+/// Los vídeos de la pantalla que puso el usuario, sin los de los temas.
+fn lista(p: &mut Pantalla) -> std::io::Result<Vec<String>> {
+    Ok(p.videos()?.into_iter().filter(|v| !tema::es_de_tema(v)).collect())
+}
+
+fn buscar_subido(p: &mut Pantalla, nombre: &str) -> std::io::Result<Option<String>> {
+    Ok(p.videos()?.into_iter().find(|v| v.rsplit('/').next() == Some(&format!("{nombre}.mp4"))))
+}
+
+/// Ruta en la pantalla del vídeo de un tema; si no está, lo sube.
+fn subir_de_tema(p: &mut Pantalla, nombre: &str, t: &Tema) -> std::io::Result<String> {
+    let en_pantalla = t.en_pantalla(nombre).unwrap_or_default();
+    if let Some(ruta) = buscar_subido(p, &en_pantalla)? {
+        if Some(p.tamano(&ruta)?) == t.video {
+            return Ok(ruta);
+        }
+        p.borrar(&ruta)?; // se quedó a medias
+    }
+    let copia = std::env::temp_dir().join("panel-turzx-tema.mp4");
+    Tema::sacar_video(nombre, &copia)?;
+    let mio = icono::ocupar();
+    let r = p.subir(&copia, &en_pantalla, |parte| icono::progreso(tr("Subiendo el vídeo del tema", "Uploading the theme video"), parte));
+    let _ = std::fs::remove_file(&copia);
+    if mio {
+        icono::acabar(&copia);
+    }
+    r
+}
+
 fn subir(pantalla: &mut Option<Pantalla>, archivo: &std::path::Path, nombre: &str) -> std::io::Result<String> {
     let p = conectada(pantalla)?;
     let ruta = p.subir(archivo, nombre, |parte| icono::progreso(tr("Subiendo vídeo", "Uploading video"), parte))?;
-    icono::ESTADO.lock().unwrap().videos = p.videos()?;
+    icono::ESTADO.lock().unwrap().videos = lista(p)?;
     Ok(ruta)
 }
 
@@ -536,7 +633,14 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
     let (inicio, mut lectura) = (Instant::now(), None::<Instant>);
     let (mut musica, mut datos, mut pantalla, mut enviados) = (None, Vec::new(), None::<Pantalla>, 0);
     let mut anterior = RgbImage::new(ANCHO, ALTO);
-    let mut video = None::<Puesto>;
+    let (mut video, mut tema) = (None::<Puesto>, None::<(String, Tema)>);
+    let viendo = |v: &Option<Puesto>, t: &Option<(String, Tema)>| v.as_ref().map(|v| v.ruta.clone()).or_else(|| Some(t.as_ref()?.0.clone()));
+    if imagen.is_none() {
+        let (ultimo, info) = diseno::leer_ultimo();
+        icono::DATOS.store(info, Relaxed);
+        (video, tema) = preparar(ultimo)?;
+        icono::ESTADO.lock().unwrap().actual = viendo(&video, &tema);
+    }
     while !icono::SALIR.load(Relaxed) && inicio.elapsed().as_secs_f64() < segundos {
         if icono::DORMIDO.load(Relaxed) {
             if let Some(p) = pantalla.take() {
@@ -548,8 +652,8 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         }
         if let Ok(pedido) = pedidos.try_recv() {
             match pedido {
-                Pedido::Panel => video = None,
-                Pedido::Video(ruta) => video = Some(Puesto::new(ruta)?),
+                Pedido::Panel => (video, tema) = (None, None),
+                Pedido::Ver(que) => (video, tema) = preparar(Some(que))?,
                 Pedido::Colocado(ruta) => {
                     if let Some(v) = video.as_mut().filter(|v| v.ruta == ruta) {
                         v.capa = Capa::new(diseno::leer(&ruta))?;
@@ -603,14 +707,16 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                             let vista = diseno::vista(&ruta);
                             let _ = std::fs::create_dir_all(vista.with_file_name(""));
                             let _ = eleccion.vista.save(vista); // sin ella se coloca sobre un fondo liso
-                            video = Some(Puesto::new(ruta)?);
+                            (video, tema) = (Some(Puesto::new(ruta)?), None);
                         }
                         Err(e) => icono::avisar(&e.to_string()),
                     }
                     icono::acabar(&archivo);
                 }
             }
-            icono::ESTADO.lock().unwrap().actual = video.as_ref().map(|v| v.ruta.clone());
+            let ruta = viendo(&video, &tema);
+            icono::avisar_si(diseno::guardar_ultimo(ruta.as_deref(), icono::DATOS.load(Relaxed)));
+            icono::ESTADO.lock().unwrap().actual = ruta;
             pantalla = None; // al conectar de nuevo, la pantalla para lo que tuviera puesto
             lectura = None;
         }
@@ -622,12 +728,15 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         }
         if lectura.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             lectura = Some(Instant::now());
-            let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA]);
+            let se_ve = video.as_ref().is_none_or(|v| icono::DATOS.load(Relaxed) && v.capa.diseno.visibles[MUSICA] && v.tema.is_none());
             musica = if se_ve { que_suena(&gestor).ok() } else { None };
-            datos = lector.leer();
+            datos = {
+                let puesto = tema.as_ref().map(|t| &t.1).or(video.as_ref().and_then(|v| v.tema.as_ref()));
+                lector.leer(puesto.map_or(medidas::VISTOS.load(Relaxed), |t| t.vistos))
+            };
         }
         if let Some(v) = &mut video {
-            match v.vigilar(&mut pantalla, icono::DATOS.load(Relaxed).then_some(&datos), musica.as_ref()) {
+            match v.vigilar(&mut pantalla, (v.tema.is_some() || icono::DATOS.load(Relaxed)).then_some(&datos), musica.as_ref()) {
                 Ok(()) => {
                     icono::FALLOS.store(0, Relaxed);
                     sleep(Duration::from_millis(500));
@@ -637,11 +746,20 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                     video = None;
                     icono::ESTADO.lock().unwrap().actual = None;
                 }
+                Err(e) if e.kind() == ErrorKind::StorageFull && v.tema.is_some() => {
+                    icono::avisar(&trf!("El vídeo del tema no cabe en la pantalla; se ve sin él. {e}", "The theme video does not fit on the screen; it is shown without it. {e}"));
+                    tema = video.take().and_then(|v| Some((v.ruta, v.tema?)));
+                    pantalla = None;
+                }
                 Err(e) => esperar(&mut pantalla, e),
             }
             continue;
         }
-        let actual = dibujar(&unsafe { GetLocalTime() }, musica.as_ref(), &datos, &capa);
+        let ahora = unsafe { GetLocalTime() };
+        let actual = match &tema {
+            Some((nombre, t)) => girar(t.dibujar(&ahora, &datos), t.giro(diseno::leer(nombre).giro)),
+            None => dibujar(&ahora, musica.as_ref(), &datos, &capa),
+        };
         if let Some(ruta) = imagen {
             actual.save(ruta)?;
             return Ok(());

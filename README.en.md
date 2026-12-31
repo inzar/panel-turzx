@@ -25,6 +25,8 @@ are not supported, and an 8.8" screen with a different firmware version might fa
   clock and power of CPU and GPU, memory, disks, network and volume. Horizontal or vertical.
 - **Background videos:** converts them, uploads them to the screen (or its SD card) and plays them in a loop.
 - **Editor:** choose which strip of the video is shown, and move, stretch or hide the clock, the PC stats and the music.
+- **Themes from the original program:** opens the 8.8" `.turtheme` files you already have, with live data. For now,
+  background, video, texts, bars and circles. It puts the theme, its video and its fonts in a single file.
 - **Settings window:** every option, with a preview before you apply it. It opens from the icon next to the clock.
 - Shows titles in Japanese, Korean and Chinese using the fonts that come with Windows.
 
@@ -67,8 +69,9 @@ The program is created at `target\release\panel-turzx.exe`.
 
 Click the icon next to the clock to open the settings. The top shows how it would look; the screen does not change until
 you press **Apply**. Right-click for a short menu to switch videos or exit.
+When it starts again, the program goes back to whatever was showing last.
 
-- **What is shown:** the panel or a video. Add videos, edit their boxes, and delete one or all of them there.
+- **What is shown:** the panel, a video or a theme. Add videos, edit their boxes, and delete one or all of them there.
 - **Over the video:** whether the clock, the stats and the music are shown.
 - **PC stats:** which ones are shown, on the panel and over the videos.
 - **Brightness:** how bright it is, and the hours when it turns itself off.
@@ -79,13 +82,18 @@ you press **Apply**. Right-click for a short menu to switch videos or exit.
 
 In the editor, boxes snap into line by themselves; hold Shift to move them freely.
 
-Settings are stored in `%LOCALAPPDATA%\panel-turzx`. To force a language, set the environment variable
-`PANEL_TURZX_IDIOMA` to `en` or `es`.
+Settings are stored in `%LOCALAPPDATA%\panel-turzx`. Themes are in its `temas` folder. Those `.turtheme` files carry
+everything inside: copy them to another PC and add them there, with no other files.
+
+To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` or `es`.
 
 ## Known limitations
 
 - The screen freezes while a video is uploading, and the upload cannot be cancelled.
-- After a restart it shows the panel, not the last video.
+- In themes, FPS and the weather are shown as “--”. The CPU fan and the water pump need the motherboard enabled in
+  LibreHardwareMonitor (*File → Hardware → Motherboard*), and the disk temperature needs an NVMe disk.
+- In themes, hands, charts and some animations are not shown yet; you are told what is missing when
+  you add one. Themes and their fonts are not included: they belong to their authors.
 - Videos play without sound.
 - `espejo.exe`, which mirrors a window on the screen, is experimental.
 

@@ -21,6 +21,8 @@ pub const MUSICA: usize = 2;
 pub const PANEL: &str = "panel";
 /// Y con este, los datos que se ven.
 const VISTOS: &str = "datos";
+/// Y con este, lo último que se vio.
+const ULTIMO: &str = "ultimo";
 pub fn giros() -> [&'static str; 4] {
     tr(
         ["horizontal", "vertical", "horizontal al revés", "vertical al revés"],
@@ -198,7 +200,7 @@ impl Diseno {
     }
 }
 
-fn carpeta() -> PathBuf {
+pub fn carpeta() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("panel-turzx")
 }
 
@@ -253,6 +255,18 @@ pub fn leer_vistos() -> u64 {
 
 pub fn guardar_vistos(vistos: u64) -> io::Result<()> {
     apuntar(VISTOS, Some(vistos.into()))
+}
+
+/// El vídeo que se estaba viendo (None = el panel) y si llevaba información encima.
+pub fn leer_ultimo() -> (Option<String>, bool) {
+    let t = todos();
+    let u = t.get(ULTIMO);
+    let video = u.and_then(|u| u["video"].as_str()).map(String::from);
+    (video, u.and_then(|u| u["info"].as_bool()).unwrap_or(true))
+}
+
+pub fn guardar_ultimo(video: Option<&str>, info: bool) -> io::Result<()> {
+    apuntar(ULTIMO, Some(json!({ "video": video, "info": info })))
 }
 
 pub fn apuntar(clave: &str, valor: Option<Value>) -> io::Result<()> {
