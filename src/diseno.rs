@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Antes las cajas se guardaban como una escala sobre este ancho y alto.
 const TAMANOS: [(f64, f64); 3] = [(530.0, 340.0), (460.0, 420.0), (830.0, 380.0)];
@@ -39,8 +40,8 @@ pub struct Caja {
 }
 
 /// Columnas en que se reparten los datos que se ven, y escala de las letras: lo que las deje más grandes.
-pub fn columnas(w: f64, h: f64) -> (usize, f64) {
-    let (n, ancho) = medidas::hueco();
+pub fn columnas(w: f64, h: f64, vistos: u64) -> (usize, f64) {
+    let (n, ancho) = medidas::hueco(vistos);
     let escala = |c: usize| (w / (ancho * c as f64)).min(h / (84.0 * n.div_ceil(c) as f64));
     (1..=n).map(|c| (c, escala(c))).fold((1, 0.0), |a, b| if b.1 > a.1 { b } else { a })
 }
@@ -80,11 +81,11 @@ pub fn reproductor(w: f64, h: f64) -> Reproductor {
 }
 
 /// Escala de las letras de una caja de ese tamaño.
-pub fn escala(i: usize, w: f64, h: f64) -> f64 {
+pub fn escala(i: usize, w: f64, h: f64, vistos: u64) -> f64 {
     match i {
         0 => hora(w, h).1,
         MUSICA => reproductor(w, h).escala,
-        _ => columnas(w, h).1,
+        _ => columnas(w, h, vistos).1,
     }
 }
 
@@ -100,6 +101,8 @@ pub struct Diseno {
     pub visibles: [bool; 3],
     /// Archivo del PC del que salió el vídeo; vacío si no se sabe.
     pub origen: String,
+    /// Los datos del PC que se ven. Es el mismo en todos y se guarda aparte.
+    pub vistos: u64,
 }
 
 impl Diseno {
@@ -110,7 +113,7 @@ impl Diseno {
         } else {
             [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0)]
         };
-        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new() }
+        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new(), vistos: medidas::VISTOS.load(Relaxed) }
     }
 
     /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.

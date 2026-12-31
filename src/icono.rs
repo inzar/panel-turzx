@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Icono junto al reloj de Windows, con un menú para elegir qué sale en la pantalla.
 use crate::diseno::{self, Diseno};
-use crate::brillo::{self, Brillo, NIVELES};
-use crate::{medidas, recorte};
+use crate::{ajustes, recorte};
 use panel_turzx::idioma::tr;
 use panel_turzx::trf;
 use panel_turzx::video::{convertir, nombre_seguro};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification};
 use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -27,8 +28,8 @@ pub enum Pedido {
     Girar,
     /// Poner o quitar la información sobre el vídeo.
     Datos,
-    /// Poner o quitar uno de los datos del PC.
-    Medida(u32),
+    /// Los datos del PC que se ven.
+    Medidas(u64),
     /// Ruta en la pantalla.
     Borrar(String),
     /// Se ha cambiado dónde van la información de este vídeo.
@@ -62,18 +63,9 @@ const AVISO: u32 = WM_APP + 1;
 const PANEL: usize = 1;
 const CERRAR: usize = 2;
 const ANADIR: usize = 3;
-const CON_DATOS: usize = 4;
+const AJUSTES: usize = 4;
 const PARAR: usize = 5;
-const BORRAR_TODOS: usize = 6;
-const GIRO: usize = 10;
-const NIVEL: usize = 20;
-const APAGAR: usize = 30;
-const DESDE: usize = 40;
-const HASTA: usize = 70;
 const PRIMERO: usize = 100;
-const BORRAR: usize = 10_000;
-const EDITAR: usize = 20_000;
-const MEDIDA: usize = 30_000;
 
 /// Una pantalla ancha con tres barras.
 fn dibujo() -> Result<HICON> {
@@ -86,6 +78,38 @@ fn dibujo() -> Result<HICON> {
         }
     }
     unsafe { CreateIcon(None, 32, 32, 1, 32, [0u8; 128].as_ptr(), bgra.as_ptr()) }
+}
+
+/// El PC se está suspendiendo; hasta que vuelva no se toca la pantalla.
+pub static DORMIDO: AtomicBool = AtomicBool::new(false);
+/// El hilo del panel ya la ha soltado.
+pub static SUELTA: AtomicBool = AtomicBool::new(false);
+/// Intentos seguidos sin respuesta de la pantalla.
+pub static FALLOS: AtomicU32 = AtomicU32::new(0);
+pub const MUCHOS_FALLOS: u32 = 3;
+
+pub fn no_responde() -> &'static str {
+    tr("La pantalla no responde. Desenchúfala y vuelve a enchufarla.", "The screen is not responding. Unplug it and plug it back in.")
+}
+
+/// Windows se suspende o vuelve. Al suspender espera a que la pantalla reciba la orden de apagarse; Windows da 2 s.
+unsafe extern "system" fn energia(_: *const c_void, que: u32, _: *const c_void) -> u32 {
+    match que {
+        PBT_APMSUSPEND => {
+            SUELTA.store(false, Relaxed);
+            DORMIDO.store(true, Relaxed);
+            // shortcut: a mitad de subir un vídeo no da tiempo a apagarla; cortar la subida si llega a pasar
+            for _ in 0..36 {
+                if SUELTA.load(Relaxed) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => DORMIDO.store(false, Relaxed),
+        _ => {}
+    }
+    0
 }
 
 fn programa_nombre() -> &'static str {
@@ -131,7 +155,7 @@ pub fn progreso(fase: &str, parte: f64) {
     }
 }
 
-fn pedir(p: Pedido) {
+pub fn pedir(p: Pedido) {
     if let Some(cola) = PEDIDOS.get() {
         let _ = cola.send(p); // solo falla si el hilo del panel ya acabó
     }
@@ -160,7 +184,7 @@ fn escoger(hwnd: HWND, titulo: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&ruta[..fin])))
 }
 
-fn anadir(hwnd: HWND) {
+pub fn anadir(hwnd: HWND) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
@@ -214,8 +238,7 @@ pub fn acabar(listo: &Path) {
 }
 
 /// Abre la ventana para editar los recuadros de un vídeo guardado, se esté viendo o no. El título dice cuál es.
-fn editar(i: usize) {
-    let Some(ruta) = ESTADO.lock().unwrap().videos.get(i).cloned() else { return };
+pub fn editar(ruta: String) {
     if ANADIENDO.swap(true, Relaxed) {
         return;
     }
@@ -234,12 +257,8 @@ fn editar(i: usize) {
     });
 }
 
-/// Uno, o todos con None. La lista puede haber cambiado con el menú abierto: se borra lo que dice la pregunta.
-fn borrar(hwnd: HWND, cual: Option<usize>) {
-    let mut rutas = ESTADO.lock().unwrap().videos.clone();
-    if let Some(i) = cual {
-        rutas = rutas.get(i).cloned().into_iter().collect();
-    }
+/// Pregunta antes. Son rutas en la pantalla.
+pub fn borrar(hwnd: HWND, rutas: Vec<String>) {
     let pregunta = HSTRING::from(match rutas.as_slice() {
         [] => return,
         [ruta] => {
@@ -261,18 +280,15 @@ fn borrar(hwnd: HWND, cual: Option<usize>) {
     }
 }
 
-/// Cambia la postura del panel y del vídeo que se esté viendo. De horizontal a vertical hace falta otro archivo, porque se
+/// Cambia la postura del panel y, si se dice uno, de ese vídeo. De horizontal a vertical hace falta otro archivo, porque se
 /// ve otra parte: se usa el que ya haya o se prepara.
-fn girar(hwnd: HWND, giro: u8) {
+pub fn girar(hwnd: HWND, video: Option<String>, giro: u8) {
     match diseno::guardar(diseno::PANEL, Some(&Diseno::nuevo(giro))) {
         Ok(()) => pedir(Pedido::Girar),
         Err(e) => return avisar(&e.to_string()),
     }
-    let (ruta, videos) = {
-        let e = ESTADO.lock().unwrap();
-        let Some(ruta) = e.actual.clone() else { return };
-        (ruta, e.videos.clone())
-    };
+    let Some(ruta) = video else { return };
+    let videos = ESTADO.lock().unwrap().videos.clone();
     let actual = diseno::leer(&ruta);
     if actual.giro == giro {
         return;
@@ -301,16 +317,28 @@ fn girar(hwnd: HWND, giro: u8) {
     }
 }
 
-/// El hilo del panel lo manda a la pantalla enseguida.
-fn iluminar(b: Brillo) {
-    if let Err(e) = brillo::cambiar(b) {
+pub fn avisar_si(r: std::io::Result<()>) {
+    if let Err(e) = r {
         avisar(&e.to_string());
     }
 }
 
+/// Si hay un vídeo o unos recuadros a medias, qué se está haciendo, y si se puede cancelar.
+pub fn ocupado() -> (bool, String, bool) {
+    (ANADIENDO.load(Relaxed), PROGRESO.lock().unwrap().clone(), CONVIRTIENDO.load(Relaxed))
+}
+
+pub fn parar() {
+    CANCELAR.store(true, Relaxed);
+}
+
 /// Nombre para el menú, con & doble porque uno solo subraya la letra siguiente.
 fn etiqueta(ruta: &str) -> String {
-    ruta.rsplit('/').next().unwrap_or(ruta).trim_end_matches(".mp4").replace('&', "&&")
+    nombre_corto(ruta).replace('&', "&&")
+}
+
+pub fn nombre_corto(ruta: &str) -> &str {
+    ruta.rsplit('/').next().unwrap_or(ruta).trim_end_matches(".mp4")
 }
 
 fn poner(hwnd: HWND) {
@@ -324,67 +352,33 @@ fn poner(hwnd: HWND) {
     let _ = unsafe { DestroyIcon(d.hIcon) };
 }
 
+/// Lo de cada día; el resto está en la ventana de ajustes.
 fn menu(hwnd: HWND) -> Result<()> {
     unsafe {
         let m = CreatePopupMenu()?;
-        let (videos, editables, borrables) = (CreatePopupMenu()?, CreatePopupMenu()?, CreatePopupMenu()?);
         let marca = |si: bool| if si { MF_CHECKED } else { MF_STRING };
         {
             // soltarlo antes de abrir el menú: el hilo del panel también lo usa
             let e = ESTADO.lock().unwrap();
             AppendMenuW(m, marca(e.actual.is_none()), PANEL, w!("Panel"))?;
-            for (i, v) in e.videos.iter().enumerate() {
-                AppendMenuW(videos, marca(e.actual.as_ref() == Some(v)), PRIMERO + i, &HSTRING::from(etiqueta(v)))?;
-                AppendMenuW(editables, marca(e.actual.as_ref() == Some(v)), EDITAR + i, &HSTRING::from(etiqueta(v)))?;
-                AppendMenuW(borrables, MF_STRING, BORRAR + i, &HSTRING::from(etiqueta(v)))?;
-            }
             if !e.videos.is_empty() {
-                AppendMenuW(videos, MF_SEPARATOR, 0, None)?;
+                let videos = CreatePopupMenu()?;
+                for (i, v) in e.videos.iter().enumerate() {
+                    AppendMenuW(videos, marca(e.actual.as_ref() == Some(v)), PRIMERO + i, &HSTRING::from(etiqueta(v)))?;
+                }
+                AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
             }
-            if e.videos.len() > 1 {
-                AppendMenuW(borrables, MF_SEPARATOR, 0, None)?;
-                AppendMenuW(borrables, MF_STRING, BORRAR_TODOS, &HSTRING::from(tr("Borrar todos…", "Delete all…")))?;
-            }
-            AppendMenuW(m, MF_POPUP | marca(e.actual.is_some()), videos.0 as usize, &HSTRING::from(tr("Vídeo", "Video")))?;
         }
-        AppendMenuW(videos, marca(DATOS.load(Relaxed)), CON_DATOS, &HSTRING::from(tr("Información encima", "Info on top")))?;
-        if ANADIENDO.load(Relaxed) {
-            AppendMenuW(videos, MF_GRAYED, ANADIR, &HSTRING::from(PROGRESO.lock().unwrap().as_str()))?;
-        } else {
-            AppendMenuW(videos, MF_STRING, ANADIR, &HSTRING::from(tr("Añadir vídeo…", "Add video…")))?;
+        AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+        let (ocupado, progreso, convierte) = ocupado();
+        if ocupado {
+            AppendMenuW(m, MF_GRAYED, 0, &HSTRING::from(progreso))?;
         }
-        if CONVIRTIENDO.load(Relaxed) {
-            AppendMenuW(videos, MF_STRING, PARAR, &HSTRING::from(tr("Cancelar conversión", "Cancel conversion")))?;
+        if convierte {
+            AppendMenuW(m, MF_STRING, PARAR, &HSTRING::from(tr("Cancelar conversión", "Cancel conversion")))?;
         }
-        let vacio = if GetMenuItemCount(Some(borrables)) == 0 { MF_GRAYED } else { MF_STRING };
-        let puede = if ANADIENDO.load(Relaxed) { MF_GRAYED } else { vacio };
-        AppendMenuW(videos, MF_POPUP | puede, editables.0 as usize, &HSTRING::from(tr("Editar recuadros", "Edit boxes")))?;
-        AppendMenuW(videos, MF_POPUP | vacio, borrables.0 as usize, &HSTRING::from(tr("Borrar vídeo", "Delete video")))?;
-        let visto = ESTADO.lock().unwrap().actual.clone(); // la postura de lo que se está viendo
-        let (posturas, giro) = (CreatePopupMenu()?, diseno::leer(visto.as_deref().unwrap_or(diseno::PANEL)).giro as usize);
-        for (i, nombre) in diseno::giros().into_iter().enumerate() {
-            AppendMenuW(posturas, marca(i == giro), GIRO + i, &HSTRING::from(nombre[..1].to_uppercase() + &nombre[1..]))?;
-        }
-        AppendMenuW(m, MF_POPUP, posturas.0 as usize, &HSTRING::from(tr("Postura", "Orientation")))?;
-        let elegibles = CreatePopupMenu()?;
-        for &id in medidas::catalogo() {
-            AppendMenuW(elegibles, marca(medidas::visto(id)), MEDIDA + id as usize, &HSTRING::from(medidas::etiqueta(id)))?;
-        }
-        AppendMenuW(m, MF_POPUP, elegibles.0 as usize, &HSTRING::from(tr("Datos del PC", "PC stats")))?;
-        let (luz, b) = (CreatePopupMenu()?, brillo::actual());
-        for (i, n) in NIVELES.into_iter().enumerate() {
-            AppendMenuW(luz, marca(b.nivel == Some(n)), NIVEL + i, &HSTRING::from(format!("{n} %")))?;
-        }
-        AppendMenuW(luz, MF_SEPARATOR, 0, None)?;
-        AppendMenuW(luz, marca(b.apagar), APAGAR, &HSTRING::from(trf!("Apagada de {}:00 a {}:00", "Off from {}:00 to {}:00", b.desde, b.hasta)))?;
-        for (id, texto, hora) in [(DESDE, tr("Se apaga a las", "Turns off at"), b.desde), (HASTA, tr("Se enciende a las", "Turns on at"), b.hasta)] {
-            let horas = CreatePopupMenu()?;
-            for h in 0..24 {
-                AppendMenuW(horas, marca(h == hora), id + h as usize, &HSTRING::from(format!("{h}:00")))?;
-            }
-            AppendMenuW(luz, MF_POPUP, horas.0 as usize, &HSTRING::from(texto))?;
-        }
-        AppendMenuW(m, MF_POPUP, luz.0 as usize, &HSTRING::from(tr("Brillo", "Brightness")))?;
+        AppendMenuW(m, MF_STRING, AJUSTES, &HSTRING::from(tr("Ajustes…", "Settings…")))?;
+        SetMenuDefaultItem(m, AJUSTES as u32, 0)?;
         AppendMenuW(m, MF_STRING, CERRAR, &HSTRING::from(tr("Salir", "Exit")))?;
         let mut p = POINT::default();
         GetCursorPos(&mut p)?;
@@ -394,9 +388,16 @@ fn menu(hwnd: HWND) -> Result<()> {
     }
 }
 
+fn abrir_ajustes() {
+    if let Err(e) = ajustes::abrir() {
+        avisar(&e.message());
+    }
+}
+
 unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        AVISO if matches!(lp.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
+        AVISO if lp.0 as u32 == WM_LBUTTONUP => abrir_ajustes(),
+        AVISO if lp.0 as u32 == WM_RBUTTONUP => {
             if let Err(e) = menu(hwnd) {
                 eprintln!("menú: {e}");
             }
@@ -405,17 +406,8 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             PANEL => pedir(Pedido::Panel),
             CERRAR => SALIR.store(true, Relaxed), // el hilo del panel acaba el envío y cierra
             ANADIR => anadir(hwnd),
-            CON_DATOS => pedir(Pedido::Datos),
-            n @ GIRO..=13 => girar(hwnd, (n - GIRO) as u8),
-            n @ NIVEL..=24 => iluminar(Brillo { nivel: Some(NIVELES[n - NIVEL]), ..brillo::actual() }),
-            APAGAR => iluminar(Brillo { apagar: !brillo::actual().apagar, ..brillo::actual() }),
-            n @ DESDE..=63 => iluminar(Brillo { apagar: true, desde: (n - DESDE) as u16, ..brillo::actual() }),
-            n @ HASTA..=93 => iluminar(Brillo { apagar: true, hasta: (n - HASTA) as u16, ..brillo::actual() }),
-            PARAR => CANCELAR.store(true, Relaxed),
-            BORRAR_TODOS => borrar(hwnd, None),
-            n if n >= MEDIDA => pedir(Pedido::Medida((n - MEDIDA) as u32)),
-            n if n >= EDITAR => editar(n - EDITAR),
-            n if n >= BORRAR => borrar(hwnd, Some(n - BORRAR)),
+            AJUSTES => abrir_ajustes(),
+            PARAR => parar(),
             n => {
                 // shortcut: si la lista cambia con el menú abierto puede salir otro vídeo; guardar la del menú si molesta
                 let v = n.checked_sub(PRIMERO).and_then(|i| ESTADO.lock().unwrap().videos.get(i).cloned());
@@ -451,6 +443,11 @@ pub fn mostrar(trabajo: impl FnOnce(Receiver<Pedido>) + Send + 'static) -> Resul
         let destino = hwnd.0 as isize;
         VENTANA.store(destino, Relaxed);
         poner(hwnd);
+        // WM_POWERBROADCAST no sirve: llega cuando el PC ya se está durmiendo
+        let avisos = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(energia), ..Default::default() };
+        let mut registro = std::ptr::null_mut();
+        // si falla, lo demás funciona igual
+        let _ = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, HANDLE((&raw const avisos) as _), &mut registro);
         let (cola, pedidos) = channel();
         let _ = PEDIDOS.set(cola);
         std::thread::spawn(move || {
@@ -459,6 +456,9 @@ pub fn mostrar(trabajo: impl FnOnce(Receiver<Pedido>) + Send + 'static) -> Resul
         });
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if ajustes::teclado(&m) {
+                continue;
+            }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }

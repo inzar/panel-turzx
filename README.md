@@ -23,7 +23,7 @@ identifica como `chs_88inch.dev1_rom1.90`.
   de CPU y GPU, memoria, discos, internet y volumen. En horizontal o en vertical.
 - **Vídeos de fondo:** los convierte, los sube a la pantalla (o a su tarjeta SD) y los reproduce en bucle.
 - **Editor:** eliges qué franja del vídeo se ve, y mueves, estiras u ocultas la hora, los datos y la música.
-- **Icono junto al reloj:** desde ahí se maneja todo. No hay ventana principal.
+- **Ventana de ajustes:** todas las opciones, con una vista previa antes de aplicarlas. Se abre desde el icono junto al reloj.
 - Escribe títulos en japonés, coreano y chino con las fuentes que ya trae Windows.
 
 ![Editor de vídeo](capturas/editor.png)
@@ -63,10 +63,11 @@ Queda en `target\release\panel-turzx.exe`.
 
 ## Usar
 
-Pulsa el icono junto al reloj:
+Pulsa el icono junto al reloj para abrir los ajustes. Arriba se ve cómo quedaría; en la pantalla no cambia hasta pulsar
+**Aplicar**. Con el botón derecho sale un menú corto para cambiar de vídeo o salir.
 
-- **Panel:** vuelve al panel.
-- **Vídeo:** elegir, añadir, editar los recuadros o borrar, uno o todos.
+- **Qué se ve:** el panel o un vídeo. Ahí se añaden, se editan sus recuadros y se borran, uno o todos.
+- **Sobre el vídeo:** si se ve la hora, los datos y la música.
 - **Datos del PC:** cuáles se ven, en el panel y sobre los vídeos.
 - **Brillo:** cuánto brilla, y a qué horas se apaga sola.
 - **Postura:** horizontal, vertical y las dos al revés. Un vídeo se pone del revés al momento, con el mismo archivo; para

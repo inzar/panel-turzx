@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ventana para elegir qué parte del vídeo se ve y dónde van la hora, los datos y la música.
-use crate::datos::Musica;
 use crate::diseno::{self, Caja, Diseno, MINIMO, MUSICA};
 use crate::{Letras, bloque, medidas};
 use image::{Rgb, RgbImage, imageops};
@@ -195,11 +194,9 @@ impl Vista {
             let (cx, cy, cw, ch) = self.caja(i);
             if self.dibujos[i].as_ref().is_none_or(|d| d.dimensions() != (cw as u32, ch as u32)) {
                 // sin fuentes no habría panel; se deja la caja vacía
-                let cancion = Musica {
-                    titulo: tr("Título de la canción", "Song title").into(), artista: tr("Artista", "Artist").into(), caratula: None, suena: false, pos: 80.0, total: 200.0, leido: 0,
-                };
-                let letras = Letras::new(diseno::escala(i, cw, ch) as f32);
-                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &medidas::ejemplo(), Some(&cancion), &l));
+                let vistos = self.diseno.vistos;
+                let letras = Letras::new(diseno::escala(i, cw, ch, vistos) as f32);
+                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &medidas::ejemplo(vistos), vistos, Some(&crate::cancion()), &l));
                 self.dibujos[i] = Some(dibujo.unwrap_or_default());
             }
             let mut punto = |px: u32, py: u32, f: &dyn Fn(usize, u8) -> u8| {
@@ -232,23 +229,8 @@ impl Vista {
     fn dibujar(&mut self, dc: HDC) {
         let (w, h) = (self.foto.width() as i32, self.foto.height() as i32);
         let px = |v: i32| (v as f64 * self.escala) as i32;
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (x, dw, dh) = (self.x, px(w), px(h));
-        let bits = self.pintar();
-        unsafe {
-            SetStretchBltMode(dc, HALFTONE);
-            StretchDIBits(dc, x, 0, dw, dh, 0, 0, w, h, Some(bits.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY);
-        }
+        let sitio = (self.x, 0, px(w), px(h));
+        volcar(dc, &self.pintar(), (w, h), sitio);
     }
 
     fn otro_momento(&mut self) {
@@ -374,8 +356,37 @@ fn tecla(hwnd: HWND, k: VIRTUAL_KEY) -> bool {
     true
 }
 
-fn escala_windows() -> f64 {
+pub fn escala_windows() -> f64 {
     unsafe { GetDpiForSystem() as f64 / 96.0 }
+}
+
+/// Dibuja en x, y, ancho y alto una imagen de cuatro bytes por punto: azul, verde, rojo y nada.
+pub fn volcar(dc: HDC, bits: &[u8], (w, h): (i32, i32), (x, y, dw, dh): (i32, i32, i32, i32)) {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        SetStretchBltMode(dc, HALFTONE);
+        StretchDIBits(dc, x, y, dw, dh, 0, 0, w, h, Some(bits.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY);
+    }
+}
+
+/// Un control dentro de una ventana.
+#[allow(clippy::too_many_arguments)]
+pub fn hijo(padre: HWND, letra: HFONT, tipo: PCWSTR, texto: &HSTRING, extra: u32, id: i32, (x, y, w, h): (i32, i32, i32, i32)) -> windows::core::Result<HWND> {
+    unsafe {
+        let c = CreateWindowExW(Default::default(), tipo, texto, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(extra), x, y, w, h, Some(padre), Some(HMENU(id as _)), None, None)?;
+        SendMessageW(c, WM_SETFONT, Some(WPARAM(letra.0 as usize)), Some(LPARAM(1)));
+        Ok(c)
+    }
 }
 
 /// Lo más grande que puede ser la foto para que la ventana quepa en el monitor.
@@ -415,11 +426,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - vw) / 2, (GetSystemMetrics(SM_CYSCREEN) - vh) / 2);
         let hwnd = CreateWindowExW(WS_EX_TOPMOST, clase, &HSTRING::from(titulo), estilo, x, (y - px(20.0)).max(0), vw, vh, None, None, Some(programa), None)?;
         let letra = CreateFontW(-px(14.0), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-        let hijo = |tipo: PCWSTR, texto: &HSTRING, extra: u32, id: i32, x: i32, y: i32, w: i32, h: i32| {
-            let c = CreateWindowExW(Default::default(), tipo, texto, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(extra), x, y, w, h, Some(hwnd), Some(HMENU(id as _)), Some(programa), None)?;
-            SendMessageW(c, WM_SETFONT, Some(WPARAM(letra.0 as usize)), Some(LPARAM(1)));
-            windows::core::Result::Ok(c)
-        };
+        let hijo = |tipo, texto: &HSTRING, extra, id, x, y, w, h| hijo(hwnd, letra, tipo, texto, extra, id, (x, y, w, h));
         let (m, alto, abajo) = (px(12.0), px(30.0), h + px(PIE - 42.0));
         let ayuda = if recorta {
             tr("Arrastra la franja y los recuadros; estira sus bordes. Se alinean solos (Mayús: libre). Rueda: agrandar.", "Drag the strip and the boxes; stretch their edges. They snap into line (Shift: free). Wheel: resize.")

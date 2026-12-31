@@ -25,7 +25,7 @@ are not supported, and an 8.8" screen with a different firmware version might fa
   clock and power of CPU and GPU, memory, disks, network and volume. Horizontal or vertical.
 - **Background videos:** converts them, uploads them to the screen (or its SD card) and plays them in a loop.
 - **Editor:** choose which strip of the video is shown, and move, stretch or hide the clock, the PC stats and the music.
-- **Tray icon:** everything is controlled from there. There is no main window.
+- **Settings window:** every option, with a preview before you apply it. It opens from the icon next to the clock.
 - Shows titles in Japanese, Korean and Chinese using the fonts that come with Windows.
 
 ![Video editor](capturas/editor.png)
@@ -65,10 +65,11 @@ The program is created at `target\release\panel-turzx.exe`.
 
 ## Use
 
-Click the icon next to the clock:
+Click the icon next to the clock to open the settings. The top shows how it would look; the screen does not change until
+you press **Apply**. Right-click for a short menu to switch videos or exit.
 
-- **Panel:** back to the panel.
-- **Video:** choose, add, edit the boxes or delete, one or all.
+- **What is shown:** the panel or a video. Add videos, edit their boxes, and delete one or all of them there.
+- **Over the video:** whether the clock, the stats and the music are shown.
 - **PC stats:** which ones are shown, on the panel and over the videos.
 - **Brightness:** how bright it is, and the hours when it turns itself off.
 - **Orientation:** horizontal, vertical, and both flipped upside down. A video is flipped

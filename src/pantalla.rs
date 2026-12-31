@@ -177,6 +177,15 @@ impl Pantalla {
         Ok(p)
     }
 
+    /// Apaga la pantalla: encendida se cuelga al suspenderse el PC, aunque nadie le hable. La despierta buscar().
+    pub fn apagar(mut self) {
+        let _ = self.enviar(b"\x79\xef\x69\0\0\0\x01".to_vec(), 0);
+        let _ = self.enviar(b"\x96\xef\x69\0\0\0\x01".to_vec(), 0);
+        let _ = self.leer(1024);
+        let _ = self.enviar(b"\x83\xef\x69\0\0\0\x01".to_vec(), 0);
+        let _ = self.puerto.flush();
+    }
+
     fn enviar(&mut self, datos: Vec<u8>, relleno: u8) -> io::Result<()> {
         self.puerto.set_timeout(Duration::from_secs(5))?;
         self.puerto.write_all(&rellenar(datos, relleno))

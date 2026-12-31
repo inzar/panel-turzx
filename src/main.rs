@@ -10,6 +10,7 @@
 // Sin consola: no se ve ventana, y un Ctrl+C no corta un envío a medias (atasca la pantalla)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod ajustes;
 mod brillo;
 mod datos;
 mod diseno;
@@ -24,7 +25,7 @@ use icono::Pedido;
 use medidas::{Dato, Lector};
 use image::{Rgb, RgbImage, imageops};
 use panel_turzx::idioma::tr;
-use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios};
+use panel_turzx::pantalla::{ALTO, ANCHO, FONDO, MAX_PARCIAL, Pantalla, cambios, opacidad};
 use panel_turzx::trf;
 use std::io::ErrorKind;
 use std::sync::OnceLock;
@@ -245,10 +246,11 @@ fn fecha(ahora: &SYSTEMTIME) -> String {
 }
 
 /// La hora, los datos del PC o la música, en el orden de diseno::nombres() y con las letras ya a esa escala.
-fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], musica: Option<&Musica>, l: &Letras) -> RgbImage {
+#[allow(clippy::too_many_arguments)]
+fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], vistos: u64, musica: Option<&Musica>, l: &Letras) -> RgbImage {
     let mut img = RgbImage::from_pixel(w as u32, h as u32, FONDO);
     let i = &mut img;
-    let escala = diseno::escala(cual, w, h) as f32;
+    let escala = diseno::escala(cual, w, h, vistos) as f32;
     let e = |v: f32| v * escala;
     if cual == 0 {
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -265,8 +267,8 @@ fn bloque(cual: usize, (w, h): (f64, f64), ahora: &SYSTEMTIME, datos: &[Dato], m
         }
         return img;
     }
-    let (columnas, _) = diseno::columnas(w, h);
-    let (cw, ch) = (w as f32 / columnas as f32, h as f32 / medidas::hueco().0.div_ceil(columnas) as f32);
+    let (columnas, _) = diseno::columnas(w, h, vistos);
+    let (cw, ch) = (w as f32 / columnas as f32, h as f32 / medidas::hueco(vistos).0.div_ceil(columnas) as f32);
     for (n, d) in datos.iter().enumerate() {
         let (x0, x1) = ((n % columnas) as f32 * cw + e(20.0), (n % columnas + 1) as f32 * cw - e(20.0));
         let y = (n / columnas) as f32 * ch + (ch - e(84.0)) / 2.0;
@@ -314,7 +316,7 @@ struct Capa {
 
 impl Capa {
     fn new(diseno: Diseno) -> Res<Self> {
-        let letras = |i: usize| Letras::new(diseno::escala(i, diseno.cajas[i].w, diseno.cajas[i].h) as f32);
+        let letras = |i: usize| Letras::new(diseno::escala(i, diseno.cajas[i].w, diseno.cajas[i].h, diseno.vistos) as f32);
         Ok(Capa { letras: [letras(0)?, letras(1)?, letras(2)?], diseno })
     }
 
@@ -330,7 +332,7 @@ impl Capa {
         for i in self.diseno.puestas(musica.is_some()) {
             let (x, y, ..) = self.diseno.rect(i);
             let c = self.diseno.cajas[i];
-            let b = bloque(i, (c.w, c.h), ahora, datos, musica, &self.letras[i]);
+            let b = bloque(i, (c.w, c.h), ahora, datos, self.diseno.vistos, musica, &self.letras[i]);
             imageops::replace(&mut img, &b, x as i64, y as i64);
         }
         img
@@ -348,6 +350,42 @@ impl Capa {
 
 /// El panel, en la postura de la capa.
 fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
+    capa.girar(panel(ahora, musica, datos, capa))
+}
+
+/// Una canción inventada, para el editor y la vista previa.
+fn cancion() -> Musica {
+    let (titulo, artista) = tr(("Título de la canción", "Artista"), ("Song title", "Artist"));
+    Musica { titulo: titulo.into(), artista: artista.into(), caratula: None, suena: false, pos: 80.0, total: 200.0, leido: 0 }
+}
+
+/// Cómo quedaría, tal como se mira y con datos inventados: el panel o, si hay `fondo`, la información sobre él.
+fn previa(diseno: Diseno, fondo: Option<RgbImage>, encima: bool) -> Res<RgbImage> {
+    let (ahora, datos, cancion) = (unsafe { GetLocalTime() }, medidas::ejemplo(diseno.vistos), cancion());
+    let ((w, h), capa) = (diseno.lienzo(), Capa::new(diseno)?);
+    let Some(fondo) = fondo else { return Ok(panel(&ahora, Some(&cancion), &datos, &capa)) };
+    // el vídeo puede estar recortado para la otra postura
+    let mut img = image::DynamicImage::from(fondo).resize_to_fill(w, h, imageops::FilterType::Triangle).into_rgb8();
+    if encima {
+        let info = capa.derecha(&ahora, &datos, Some(&cancion));
+        for i in capa.diseno.puestas(true) {
+            let (x0, y0, x1, y1) = capa.diseno.rect(i);
+            let (c, (cx, cy, lado)) = (capa.diseno.cajas[i], diseno::reproductor(capa.diseno.cajas[i].w, capa.diseno.cajas[i].h).caratula);
+            let (ax, ay) = ((c.x + cx) as u32, (c.y + cy) as u32);
+            for (x, y) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))) {
+                let p = info.get_pixel(x, y);
+                let tapa = i == MUSICA && (ax..ax + lado as u32).contains(&x) && (ay..ay + lado as u32).contains(&y);
+                let a = if tapa { 255 } else { opacidad(p) as u32 };
+                let f = img.get_pixel_mut(x, y);
+                (0..3).for_each(|k| f[k] = ((f[k] as u32 * (255 - a) + p[k] as u32 * a) / 255) as u8);
+            }
+        }
+    }
+    Ok(img)
+}
+
+/// El panel tal como se mira.
+fn panel(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &Capa) -> RgbImage {
     let mut img = capa.derecha(ahora, datos, None); // en el panel la música tiene su propio sitio
     let i = &mut img;
     let l = &capa.letras[0]; // la hora del panel va a escala 1, igual que la música
@@ -362,7 +400,7 @@ fn dibujar(ahora: &SYSTEMTIME, musica: Option<&Musica>, datos: &[Dato], capa: &C
     } else {
         escribir(i, (centro.0, 0.5), (centro.1, Y::Medio), tr("No suena nada", "Nothing playing"), SUAVE, &l.artista);
     }
-    capa.girar(img)
+    img
 }
 
 fn enviar_cambios(p: &mut Pantalla, anterior: &RgbImage, actual: &RgbImage) -> std::io::Result<u32> {
@@ -387,6 +425,9 @@ fn enviar(pantalla: &mut Option<Pantalla>, anterior: &RgbImage, actual: &RgbImag
 /// Al suspender el PC o soltar el cable.
 fn esperar(pantalla: &mut Option<Pantalla>, e: std::io::Error) {
     println!("Sin pantalla, reintento en 5 s: {e}");
+    if icono::FALLOS.fetch_add(1, Relaxed) + 1 == icono::MUCHOS_FALLOS {
+        icono::avisar(icono::no_responde());
+    }
     *pantalla = None;
     sleep(Duration::from_secs(5));
 }
@@ -493,10 +534,18 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
     sleep(Duration::from_millis(200)); // hay datos que se miden entre dos lecturas
 
     let (inicio, mut lectura) = (Instant::now(), None::<Instant>);
-    let (mut musica, mut datos, mut pantalla, mut enviados) = (None, Vec::new(), None, 0);
+    let (mut musica, mut datos, mut pantalla, mut enviados) = (None, Vec::new(), None::<Pantalla>, 0);
     let mut anterior = RgbImage::new(ANCHO, ALTO);
     let mut video = None::<Puesto>;
     while !icono::SALIR.load(Relaxed) && inicio.elapsed().as_secs_f64() < segundos {
+        if icono::DORMIDO.load(Relaxed) {
+            if let Some(p) = pantalla.take() {
+                p.apagar();
+            }
+            icono::SUELTA.store(true, Relaxed);
+            sleep(Duration::from_millis(100));
+            continue;
+        }
         if let Ok(pedido) = pedidos.try_recv() {
             match pedido {
                 Pedido::Panel => video = None,
@@ -512,8 +561,8 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                     capa = Capa::new(diseno::leer(diseno::PANEL))?;
                     continue; // con un vídeo puesto se verá al volver al panel
                 }
-                Pedido::Medida(id) => {
-                    let vistos = medidas::VISTOS.fetch_xor(1 << id, Relaxed) ^ 1 << id;
+                Pedido::Medidas(vistos) => {
+                    medidas::VISTOS.store(vistos, Relaxed);
                     if let Err(e) = diseno::guardar_vistos(vistos) {
                         icono::avisar(&e.to_string());
                     }
@@ -579,7 +628,10 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
         }
         if let Some(v) = &mut video {
             match v.vigilar(&mut pantalla, icono::DATOS.load(Relaxed).then_some(&datos), musica.as_ref()) {
-                Ok(()) => sleep(Duration::from_millis(500)),
+                Ok(()) => {
+                    icono::FALLOS.store(0, Relaxed);
+                    sleep(Duration::from_millis(500));
+                }
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     icono::avisar(&e.to_string());
                     video = None;
@@ -595,7 +647,10 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
             return Ok(());
         }
         match enviar(&mut pantalla, &anterior, &actual) {
-            Ok(n) => enviados += n,
+            Ok(n) => {
+                icono::FALLOS.store(0, Relaxed);
+                enviados += n;
+            }
             Err(e) => esperar(&mut pantalla, e),
         }
         anterior = actual;
@@ -614,7 +669,7 @@ mod tests {
         let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
         let l = Letras::new(1.0).unwrap();
         assert!(ancho(&fecha(&ahora), &l.fecha) < 530.0); // la fecha más larga cabe
-        let datos = medidas::ejemplo();
+        let datos = medidas::ejemplo(medidas::DE_SERIE);
         for giro in 0..4 {
             let capa = Capa::new(Diseno::nuevo(giro)).unwrap();
             let titulo = "palabra ".repeat(40);
@@ -645,14 +700,14 @@ mod tests {
     #[test]
     fn cajas_de_cualquier_forma() {
         let ahora = SYSTEMTIME { wMonth: 9, wDay: 30, wDayOfWeek: 3, wHour: 20, wMinute: 48, ..Default::default() };
-        let datos = medidas::ejemplo();
+        let datos = medidas::ejemplo(medidas::DE_SERIE);
         let titulo = "palabra ".repeat(40);
         let m = Musica { artista: titulo.clone(), titulo, caratula: None, suena: false, pos: 50.0, total: 100.0, leido: 0 };
         for w in [160.0, 300.0, 480.0, 900.0, 1920.0] {
             for h in [90.0, 200.0, 480.0, 900.0, 1920.0] {
                 for i in 0..3 {
-                    let l = Letras::new(diseno::escala(i, w, h) as f32).unwrap();
-                    let b = bloque(i, (w, h), &ahora, &datos, Some(&m), &l);
+                    let l = Letras::new(diseno::escala(i, w, h, medidas::DE_SERIE) as f32).unwrap();
+                    let b = bloque(i, (w, h), &ahora, &datos, medidas::DE_SERIE, Some(&m), &l);
                     let (bw, bh) = b.dimensions();
                     let borde = b.enumerate_pixels().filter(|(x, y, p)| (*x == 0 || *y == 0 || x + 1 == bw || y + 1 == bh) && **p != FONDO).count();
                     assert_eq!(borde, 0, "caja {i} de {w}x{h}: toca el borde");

@@ -47,17 +47,17 @@ pub fn catalogo() -> &'static [u32] {
     })
 }
 
-pub fn visto(id: u32) -> bool {
-    VISTOS.load(Relaxed) >> id & 1 == 1
+pub fn esta(vistos: u64, id: u32) -> bool {
+    vistos >> id & 1 == 1
 }
 
-fn vistos() -> impl Iterator<Item = u32> {
-    catalogo().iter().copied().filter(|&id| visto(id))
+fn elegidos(vistos: u64) -> impl Iterator<Item = u32> {
+    catalogo().iter().copied().filter(move |&id| esta(vistos, id))
 }
 
 /// Cuántos se ven y el ancho que necesita cada uno a escala 1.
-pub fn hueco() -> (usize, f64) {
-    (vistos().count().max(1), if visto(BAJADA) || visto(SUBIDA) { 370.0 } else { 312.0 })
+pub fn hueco(vistos: u64) -> (usize, f64) {
+    (elegidos(vistos).count().max(1), if esta(vistos, BAJADA) || esta(vistos, SUBIDA) { 370.0 } else { 312.0 })
 }
 
 fn letra(id: u32) -> char {
@@ -133,9 +133,9 @@ fn dato(id: u32, valor: Option<f64>) -> Dato {
     }
 }
 
-/// Valores inventados de los que se ven, para el editor.
-pub fn ejemplo() -> Vec<Dato> {
-    vistos()
+/// Valores inventados, para el editor y la vista previa.
+pub fn ejemplo(vistos: u64) -> Vec<Dato> {
+    elegidos(vistos)
         .map(|id| {
             let v = match id {
                 CPU => 23.0,
@@ -172,11 +172,12 @@ impl Lector {
 
     /// Los que se ven. Solo consulta lo que hace falta.
     pub fn leer(&mut self) -> Vec<Dato> {
-        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W].iter().any(|&id| visto(id)).then(Sensores::leer).flatten();
+        let vistos = VISTOS.load(Relaxed);
+        let sensores = [CPU_TEMP, CPU_GHZ, CPU_W].iter().any(|&id| esta(vistos, id)).then(Sensores::leer).flatten();
         let sensor = |tipo: &str, nombre: &str| sensores.as_ref()?.valor(tipo, nombre);
         let gpu = self.gpu.as_ref().map(Radeon::leer).unwrap_or_default();
         let (uso, red) = (self.cpu.leer(), self.red.leer());
-        vistos()
+        elegidos(vistos)
             .map(|id| {
                 let v = match id {
                     CPU => uso,
