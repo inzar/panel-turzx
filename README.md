@@ -91,7 +91,7 @@ variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
 
 ## Límites conocidos
 
-- Mientras sube un vídeo, la pantalla se queda quieta, y la subida no se puede cancelar.
+- Mientras sube un vídeo, la pantalla se queda quieta. Se puede cancelar; tarda hasta unos 15 segundos en soltarse.
 - En los temas, los FPS salen como «--». El ventilador de la CPU y la bomba de agua necesitan activar la placa
   base en LibreHardwareMonitor (*File → Hardware → Motherboard*), y la temperatura del disco, que sea NVMe.
 - De los temas aún no se ven algunas animaciones; al añadir uno se avisa de lo que

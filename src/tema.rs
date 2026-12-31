@@ -5,7 +5,7 @@ use crate::diseno::carpeta;
 use crate::medidas::{self, Dato};
 use crate::nrbf::{Archivo, Valor};
 use crate::{Color, Letra, Y, escribir, fuente, letra, mezclar};
-use ab_glyph::ScaleFont;
+use ab_glyph::{ScaleFont, VariableFont};
 use image::{Rgb, RgbImage, Rgba, RgbaImage, imageops};
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO};
@@ -61,8 +61,9 @@ enum Pieza {
     Imagen(RgbaImage, i64, i64),
     /// alinear: 0 = x es la izquierda, 0.5 = el centro, 1 = la derecha.
     /// y = la línea base.
-    Texto { que: Que, x: f32, y: f32, alinear: f32, color: Color, letra: Box<Letra> },
-    Barra { dato: Option<u32>, zona: [i32; 4], sentido: u8, borde: i32, radio: i32, color: Color, fondo: Option<Color> },
+    Texto { que: Que, x: f32, y: f32, alinear: f32, color: Color, letra: Box<Letra>, negrita: bool },
+    /// `hasta`: el color de abajo, o de la derecha si es vertical, cuando va en degradado.
+    Barra { dato: Option<u32>, zona: [i32; 4], sentido: u8, borde: i32, radio: i32, color: Color, hasta: Option<Color>, trozos: bool, fondo: Option<Color>, contorno: Option<Color> },
     Arco { dato: Option<u32>, aro: Aro, trozos: bool, reves: bool, color: Color, fondo: Option<Color> },
     /// La imagen, puesta en `sitio` contando desde el centro, da `total` grados a su alrededor cuando el dato está al máximo.
     Aguja { dato: Option<u32>, img: RgbaImage, centro: (f32, f32), sitio: (f32, f32), desde: f32, total: f32 },
@@ -97,6 +98,8 @@ struct Aro {
 /// Cuando va a trozos: lo que ocupa cada uno, y cada cuánto empieza el siguiente.
 const TROZO: f32 = 15.0;
 const PASO: f32 = 19.0;
+/// Lo mismo en las barras: 9 puntos y uno de hueco.
+const PASO_BARRA: i32 = 10;
 
 pub struct Tema {
     fondo: RgbImage,
@@ -181,6 +184,8 @@ fn dato_de(a: &Archivo, m: &Valor) -> Option<u32> {
             let letra = a.texto(m, "SubName").bytes().next().filter(u8::is_ascii_uppercase).unwrap_or(b'C');
             Some(medidas::DISCOS + (letra - b'A') as u32)
         }
+        // shortcut: dice qué número de disco, pero se da siempre C:, como con HDDTEMP
+        "HDDUSED" => Some(medidas::DISCOS + 2),
         n => dato(n),
     }
 }
@@ -279,7 +284,17 @@ fn empaquetar(archivo: &mut Vec<u8>, nombre: &str, contenido: &[u8]) {
     archivo.extend_from_slice(contenido);
 }
 
-// shortcut: la negrita no se imita (7 textos de los 26 temas); hacerlo si se nota
+/// Bahnschrift es una sola letra que cambia de grueso: Windows llama a cada uno de una forma, pero no hay un archivo para cada uno.
+fn grueso(nombre: &str) -> Option<f32> {
+    match nombre.strip_prefix("Bahnschrift ")? {
+        "Light" => Some(300.0),
+        "SemiLight" => Some(350.0),
+        "SemiBold" => Some(600.0),
+        "Bold" => Some(700.0),
+        _ => None,
+    }
+}
+
 /// La letra y a qué distancia de arriba pone Windows la línea base, que no siempre es la que dice ab_glyph.
 fn abrir_letra(a: &Archivo, paquete: &[(String, Range<usize>)], nombre: &str, tam: f32) -> Option<(Letra, f32)> {
     paquete.iter().find_map(|(n, r)| {
@@ -429,7 +444,8 @@ impl Tema {
         let (letra, sube) = match abrir_letra(a, cosas, nombre, tam) {
             Some(l) => l,
             None => {
-                let l = fuente("bahnschrift", tam).map_err(|e| io::Error::other(e.to_string()))?;
+                let mut l = fuente("bahnschrift", tam).map_err(|e| io::Error::other(e.to_string()))?;
+                l.font.set_variation(b"wght", grueso(nombre).unwrap_or(400.0));
                 let sube = l.ascent();
                 (l, sube)
             }
@@ -442,11 +458,10 @@ impl Tema {
         // GDI+ deja un sexto del tamaño de la letra a cada lado
         let x = x as f32 + tam / 6.0 * (1.0 - 2.0 * alinear);
         let color = color(a, a.campo(f, "color")).unwrap_or(Rgb([255; 3]));
-        self.piezas.push(Pieza::Texto { que, x, y: (y as f32 + sube).floor(), alinear, color, letra: Box::new(letra) });
+        self.piezas.push(Pieza::Texto { que, x, y: (y as f32 + sube).floor(), alinear, color, letra: Box::new(letra), negrita: a.num(f, "isBold") != 0.0 });
         Ok(())
     }
 
-    // shortcut: los degradados y las barras a trozos salen lisos; hacerlos cuando se abra un tema que los use
     fn barra(&mut self, a: &Archivo, e: &Valor) {
         let dato = dato_de(a, a.campo(e, "m_data"));
         if dato.is_none() {
@@ -456,9 +471,12 @@ impl Tema {
         let entero = |n: &str| a.num(e, n).clamp(0.0, 4e3) as i32;
         let ((x, y), sentido) = (Tema::sitio(a, e), entero("direction") as u8);
         let (w, h) = if sentido < 2 { (entero("width"), entero("height")) } else { (entero("height"), entero("width")) };
-        let fondo = color(a, a.campo(e, "BackColor")).filter(|_| a.num(e, "trBack") == 0.0 && a.num(e, "fillBack") != 0.0);
+        let si = |n: &str| a.num(e, n) != 0.0;
+        let detras = color(a, a.campo(e, "BackColor")).filter(|_| !si("trBack"));
+        let (fondo, contorno) = if si("fillBack") { (detras, None) } else { (None, detras.filter(|_| entero("lineWidth") > 0)) };
         let frente = color(a, a.campo(e, "FrontColor")).unwrap_or(Rgb([255; 3]));
-        self.piezas.push(Pieza::Barra { dato, zona: [x, y, w, h], sentido, borde: entero("lineWidth"), radio: entero("radius"), color: frente, fondo });
+        let hasta = color(a, a.campo(e, "GradientColor")).filter(|_| si("useGradient"));
+        self.piezas.push(Pieza::Barra { dato, zona: [x, y, w, h], sentido, borde: entero("lineWidth"), radio: entero("radius"), color: frente, hasta, trozos: si("useSubsection"), fondo, contorno });
     }
 
     // shortcut: sin las puntas redondas ni el borde de las versiones nuevas; hacerlo si se abre un tema que los use
@@ -560,15 +578,21 @@ impl Tema {
         for p in &self.piezas {
             match p {
                 Pieza::Imagen(i, x, y) => poner(&mut img, i, *x, *y),
-                Pieza::Texto { que, x, y, alinear, color, letra } => {
-                    escribir(&mut img, (*x, *alinear), (*y, Y::Base), &texto(que, ahora, datos), *color, letra);
+                Pieza::Texto { que, x, y, alinear, color, letra, negrita } => {
+                    let t = texto(que, ahora, datos);
+                    escribir(&mut img, (*x, *alinear), (*y, Y::Base), &t, *color, letra);
+                    if *negrita {
+                        // como Windows si la letra no la trae: la misma, un poco corrida
+                        escribir(&mut img, (x + letra.height() / 48.0, *alinear), (*y, Y::Base), &t, *color, letra);
+                    }
                 }
-                Pieza::Barra { dato, zona: [x, y, w, h], sentido, borde, radio, color, fondo } => {
+                Pieza::Barra { dato, zona: [x, y, w, h], sentido, borde, radio, color, hasta, trozos, fondo, contorno } => {
                     if let Some(f) = fondo {
                         caja(&mut img, [x - borde, y - borde, w + 2 * borde, h + 2 * borde], *radio, *f);
                     }
                     let d = datos.iter().find(|d| Some(d.id) == *dato);
                     let parte = d.and_then(|d| d.parte).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let parte = if *radio > 0 && parte > 0.0 { parte.max(0.08) } else { parte }; // para que quepan las esquinas
                     let (lw, lh) = ((*w as f64 * parte) as i32, (*h as f64 * parte) as i32);
                     let lleno = match sentido {
                         0 => [*x, *y, lw, *h],
@@ -576,7 +600,30 @@ impl Tema {
                         2 => [*x, *y, *w, lh],
                         _ => [*x, y + h - lh, *w, lh],
                     };
-                    caja(&mut img, lleno, *radio, *color);
+                    let [lx, ly, lw, lh] = lleno;
+                    if *trozos {
+                        for i in (0..if *sentido < 2 { lw } else { lh }).step_by(PASO_BARRA as usize) {
+                            let (n, m) = ((PASO_BARRA - 1).min(lw - i), (PASO_BARRA - 1).min(lh - i));
+                            let trozo = match sentido {
+                                0 => [lx + i, ly, n, lh],
+                                1 => [lx + lw - i - n, ly, n, lh],
+                                2 => [lx, ly + i, lw, m],
+                                _ => [lx, ly + lh - i - m, lw, m],
+                            };
+                            caja(&mut img, trozo, 0, *color);
+                        }
+                    } else if let Some(hasta) = hasta {
+                        let tono = |px, py| {
+                            let t = if *sentido < 2 { (py - ly) as f32 / lh as f32 } else { (px - lx) as f32 / lw as f32 };
+                            Rgb([0, 1, 2].map(|c| (color[c] as f32 + (hasta[c] as f32 - color[c] as f32) * t).round() as u8))
+                        };
+                        caja_con(&mut img, lleno, *radio, tono);
+                    } else {
+                        caja(&mut img, lleno, *radio, *color);
+                    }
+                    if let Some(c) = contorno {
+                        marco(&mut img, [*x, *y, *w, *h], *borde, *c);
+                    }
                 }
                 Pieza::Arco { dato, aro, trozos, reves, color, fondo } => {
                     if let Some(f) = fondo {
@@ -669,13 +716,28 @@ fn girada(img: &mut RgbImage, i: &RgbaImage, (cx, cy): (f32, f32), (sx, sy): (f3
 }
 
 /// x, y, ancho y alto, con las esquinas redondeadas.
-fn caja(img: &mut RgbImage, [x, y, w, h]: [i32; 4], radio: i32, color: Color) {
+fn caja(img: &mut RgbImage, zona: [i32; 4], radio: i32, color: Color) {
+    caja_con(img, zona, radio, |_, _| color);
+}
+
+/// Una raya de `borde` puntos a cada lado del filo, como la pinta Windows: su centro cae en el centro de un punto.
+fn marco(img: &mut RgbImage, [x, y, w, h]: [i32; 4], borde: i32, color: Color) {
+    for py in (y - borde).max(0)..(y + h + borde + 1).min(img.height() as i32) {
+        for px in (x - borde).max(0)..(x + w + borde + 1).min(img.width() as i32) {
+            // hacia dentro es negativo
+            let lejos = (x - px).max(px - x - w).max(y - py).max(py - y - h);
+            mezclar(img, px, py, color, borde as f32 + 0.5 - lejos.abs() as f32);
+        }
+    }
+}
+
+fn caja_con(img: &mut RgbImage, [x, y, w, h]: [i32; 4], radio: i32, color: impl Fn(i32, i32) -> Color) {
     let r = radio.min(w / 2).min(h / 2) as f32;
     for py in y.max(0)..(y + h).min(img.height() as i32) {
         for px in x.max(0)..(x + w).min(img.width() as i32) {
             let (cx, cy) = ((px - x) as f32 + 0.5, (py - y) as f32 + 0.5);
             let lejos = (cx - cx.clamp(r, w as f32 - r)).hypot(cy - cy.clamp(r, h as f32 - r));
-            mezclar(img, px, py, color, if r > 0.0 { r + 0.5 - lejos } else { 1.0 });
+            mezclar(img, px, py, color(px, py), if r > 0.0 { r + 0.5 - lejos } else { 1.0 });
         }
     }
 }
@@ -797,7 +859,7 @@ pub fn anadir(archivo: &Path) -> io::Result<(String, Option<String>)> {
         a = Tema::archivo(nuevo)?;
     }
     let cosas = paquete(&a);
-    for l in tema.letras.iter().filter(|l| abrir_letra(&a, &cosas, l, 10.0).is_none()) {
+    for l in tema.letras.iter().filter(|l| grueso(l).is_none() && abrir_letra(&a, &cosas, l, 10.0).is_none()) {
         faltan.push(trf!("la letra «{l}» (se usa otra)", "the font “{l}” (another one is used)"));
     }
     std::fs::create_dir_all(temas())?;
@@ -846,6 +908,27 @@ mod tests {
         assert_eq!((en(78, 21), en(21, 21), en(78, 78), en(50, 50)), (255, 0, 0, 0));
         // que se salga de la pantalla no lo cierra
         arco(&mut img, &Aro { centro: (-500.0, 9e3), radio: 4e3, grueso: 4e3, ..aro }, &[(0.0, 360.0)], Rgb([9; 3]));
+    }
+
+    #[test]
+    fn barras() {
+        let (rojo, azul) = (Rgb([200, 0, 0]), Rgb([0, 0, 200]));
+        let pintar = |sentido, trozos, hasta, contorno| {
+            let barra = Pieza::Barra { dato: Some(1), zona: [10, 10, 40, 40], sentido, borde: 1, radio: 0, color: rojo, hasta, trozos, fondo: None, contorno };
+            let t = Tema { fondo: RgbImage::new(60, 60), piezas: vec![barra], video: None, pide_video: String::new(), vistos: 0, letras: vec![], faltan: vec![] };
+            t.dibujar(&SYSTEMTIME::default(), &[Dato { id: 1, valor: None, nombre: String::new(), texto: String::new(), parte: Some(0.6), alerta: false }])
+        };
+        let negro = Rgb([0; 3]);
+        // desde cada lado: un trozo entero, el hueco, y el último cortado donde acaba el dato
+        for (s, de) in [|k: u32| (10 + k, 30), |k: u32| (49 - k, 30), |k: u32| (30, 10 + k), |k: u32| (30, 49 - k)].into_iter().enumerate() {
+            let i = pintar(s as u8, true, None, None);
+            let en = |k| *i.get_pixel(de(k).0, de(k).1);
+            assert_eq!([0, 8, 9, 10, 23, 24].map(en), [rojo, rojo, negro, rojo, rojo, negro], "sentido {s}");
+        }
+        let i = pintar(0, false, Some(azul), None);
+        assert!(*i.get_pixel(10, 10) == rojo && i.get_pixel(33, 49)[2] > 190 && *i.get_pixel(34, 49) == negro);
+        let i = pintar(0, false, None, Some(azul));
+        assert_eq!(([49, 50, 51, 52].map(|x| i.get_pixel(x, 30)[2]), i.get_pixel(30, 45)), ([100, 200, 100, 0], &rojo));
     }
 
     #[test]

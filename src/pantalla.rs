@@ -7,6 +7,7 @@ use serialport::{ClearBuffer, FlowControl, SerialPort, SerialPortType};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -295,8 +296,8 @@ impl Pantalla {
     }
 
     /// Guarda un vídeo ya convertido y devuelve su ruta. Nunca pisa otro distinto con el mismo nombre.
-    /// `avance` recibe la parte subida, de 0 a 1.
-    pub fn subir(&mut self, archivo: &Path, nombre: &str, mut avance: impl FnMut(f64)) -> io::Result<String> {
+    /// `avance` recibe la parte subida, de 0 a 1. Si se cancela, error Interrupted y no queda nada en la pantalla.
+    pub fn subir(&mut self, archivo: &Path, nombre: &str, cancelar: &AtomicBool, mut avance: impl FnMut(f64)) -> io::Result<String> {
         let mut origen = File::open(archivo)?;
         let bytes = origen.metadata()?.len();
         let (carpeta, libre) = self.espacio()?;
@@ -311,6 +312,9 @@ impl Pantalla {
         let corto = u32::try_from(bytes).ok().filter(|_| bytes / 1024 + 1024 < libre);
         let no_cabe = || io::Error::new(io::ErrorKind::StorageFull, trf!("No cabe: ocupa {} MB", "Not enough space: it needs {} MB", bytes / 1_000_000));
         let corto = corto.ok_or_else(no_cabe)?;
+        if cancelar.load(Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let mut orden = orden_ruta(0x6f, &ruta);
         orden.extend_from_slice(&corto.to_le_bytes());
         let r = self.preguntar(orden)?;
@@ -321,6 +325,9 @@ impl Pantalla {
         let mut trozo = vec![0; 249 * 128];
         let mut subidos = 0;
         loop {
+            if cancelar.load(Relaxed) {
+                return Err(self.dejar_a_medias(&ruta).err().unwrap_or(io::ErrorKind::Interrupted.into()));
+            }
             let mut n = 0;
             while n < trozo.len() {
                 match origen.read(&mut trozo[n..])? {
@@ -348,6 +355,15 @@ impl Pantalla {
             return Err(io::Error::other(tr("El vídeo no se guardó entero en la pantalla", "The video was not fully saved on the screen")));
         }
         Ok(ruta)
+    }
+
+    /// Borra lo que se haya subido. Hasta pasados 6 s sin recibir nada, la pantalla toma cualquier orden por parte del archivo.
+    fn dejar_a_medias(&mut self, ruta: &str) -> io::Result<()> {
+        let mut intento = || {
+            sleep(Duration::from_millis(6500));
+            self.borrar(ruta)
+        };
+        intento().or_else(|_| intento())
     }
 
     pub fn borrar(&mut self, ruta: &str) -> io::Result<()> {
@@ -501,12 +517,18 @@ mod tests {
         crate::video::convertir(&origen, &listo, 0.5, 0, &false.into(), |_| ()).unwrap();
         let mut p = Pantalla::new().unwrap();
         let antes = p.videos().unwrap();
-        let ruta = p.subir(&listo, "prueba-automatica", |_| ()).unwrap();
-        assert_eq!(p.subir(&listo, "prueba-automatica", |_| ()).unwrap(), ruta); // no lo repite
+        let ruta = p.subir(&listo, "prueba-automatica", &false.into(), |_| ()).unwrap();
+        assert_eq!(p.subir(&listo, "prueba-automatica", &false.into(), |_| ()).unwrap(), ruta); // no lo repite
         std::fs::write(&listo, [0; 5000]).unwrap();
-        let otra = p.subir(&listo, "prueba-automatica", |_| ()).unwrap();
+        let otra = p.subir(&listo, "prueba-automatica", &false.into(), |_| ()).unwrap();
         assert_ne!(otra, ruta); // distinto con el mismo nombre: no lo pisa
         assert_eq!(p.videos().unwrap().len(), antes.len() + 2);
+        // cancelar a mitad no deja nada, y la pantalla sigue respondiendo
+        std::fs::write(&listo, vec![0; 8_000_000]).unwrap();
+        let (t, parar) = (Instant::now(), AtomicBool::new(false));
+        let e = p.subir(&listo, "prueba-cancelada", &parar, |parte| parar.store(parte > 0.3, Relaxed)).unwrap_err();
+        println!("cancelar tarda {:?}", t.elapsed());
+        assert_eq!((e.kind(), p.videos().unwrap().len()), (io::ErrorKind::Interrupted, antes.len() + 2));
         p.reproducir(&ruta, false).unwrap();
         sleep(Duration::from_secs(2));
         let a = p.fotogramas().unwrap();

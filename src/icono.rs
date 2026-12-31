@@ -54,8 +54,9 @@ pub static DATOS: AtomicBool = AtomicBool::new(true);
 static PEDIDOS: OnceLock<Sender<Pedido>> = OnceLock::new();
 /// Lo que se está haciendo con el vídeo que se añade, para el menú y el texto del icono.
 static PROGRESO: Mutex<String> = Mutex::new(String::new());
+/// Se está convirtiendo o subiendo algo, y se puede cancelar.
 static CONVIRTIENDO: AtomicBool = AtomicBool::new(false);
-static CANCELAR: AtomicBool = AtomicBool::new(false);
+pub static CANCELAR: AtomicBool = AtomicBool::new(false);
 static ANADIENDO: AtomicBool = AtomicBool::new(false);
 static VENTANA: AtomicIsize = AtomicIsize::new(0);
 pub static SALIR: AtomicBool = AtomicBool::new(false);
@@ -150,6 +151,9 @@ fn rotular(texto: &str) {
 
 /// Enseña el porcentaje en el menú y en el texto del icono. `parte` va de 0 a 1.
 pub fn progreso(fase: &str, parte: f64) {
+    if CANCELAR.load(Relaxed) {
+        return; // que se quede en «Cancelando…»
+    }
     let texto = format!("{fase}: {:.0} %", (parte * 100.0).floor());
     let mut p = PROGRESO.lock().unwrap();
     if *p != texto {
@@ -300,19 +304,24 @@ fn preparar(origen: String, diseno: Diseno, viejo: Option<String>) {
                 acabar(&listo);
             }
         }
-        CONVIRTIENDO.store(false, Relaxed);
     });
 }
 
 /// Para enseñar el progreso en la ventana de ajustes. False si ya lo estaba usando un vídeo que se añade.
 pub fn ocupar() -> bool {
-    !ANADIENDO.swap(true, Relaxed)
+    let libre = !ANADIENDO.swap(true, Relaxed);
+    if libre {
+        CANCELAR.store(false, Relaxed);
+        CONVIRTIENDO.store(true, Relaxed);
+    }
+    libre
 }
 
 /// Ya no hace falta el archivo convertido: se puede añadir otro vídeo.
 pub fn acabar(listo: &Path) {
     let _ = std::fs::remove_file(listo);
     rotular(programa_nombre());
+    CONVIRTIENDO.store(false, Relaxed);
     ANADIENDO.store(false, Relaxed);
 }
 
@@ -470,6 +479,8 @@ pub fn ocupado() -> (bool, String, bool) {
 
 pub fn parar() {
     CANCELAR.store(true, Relaxed);
+    // una subida tarda unos segundos en soltarse
+    *PROGRESO.lock().unwrap() = tr("Cancelando…", "Cancelling…").into();
 }
 
 /// Nombre para el menú, con & doble porque uno solo subraya la letra siguiente.
@@ -525,7 +536,7 @@ fn menu(hwnd: HWND) -> Result<()> {
             AppendMenuW(m, MF_GRAYED, 0, &HSTRING::from(progreso))?;
         }
         if convierte {
-            AppendMenuW(m, MF_STRING, PARAR, &HSTRING::from(tr("Cancelar conversión", "Cancel conversion")))?;
+            AppendMenuW(m, MF_STRING, PARAR, &HSTRING::from(tr("Cancelar", "Cancel")))?;
         }
         AppendMenuW(m, MF_STRING, AJUSTES, &HSTRING::from(tr("Ajustes…", "Settings…")))?;
         SetMenuDefaultItem(m, AJUSTES as u32, 0)?;
@@ -617,9 +628,9 @@ pub fn mostrar(trabajo: impl FnOnce(Receiver<Pedido>) + Send + 'static) -> Resul
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        // que ffmpeg no siga solo después de salir
+        // que ffmpeg no siga solo después de salir, ni quede medio vídeo en la pantalla
         CANCELAR.store(true, Relaxed);
-        for _ in 0..60 {
+        for _ in 0..200 {
             if !CONVIRTIENDO.load(Relaxed) {
                 break;
             }

@@ -585,7 +585,7 @@ fn subir_de_tema(p: &mut Pantalla, nombre: &str, t: &Tema) -> std::io::Result<St
     let copia = std::env::temp_dir().join("panel-turzx-tema.mp4");
     Tema::sacar_video(nombre, &copia)?;
     let mio = icono::ocupar();
-    let r = p.subir(&copia, &en_pantalla, |parte| icono::progreso(tr("Subiendo el vídeo del tema", "Uploading the theme video"), parte));
+    let r = p.subir(&copia, &en_pantalla, &icono::CANCELAR, |parte| icono::progreso(tr("Subiendo el vídeo del tema", "Uploading the theme video"), parte));
     let _ = std::fs::remove_file(&copia);
     if mio {
         icono::acabar(&copia);
@@ -595,7 +595,7 @@ fn subir_de_tema(p: &mut Pantalla, nombre: &str, t: &Tema) -> std::io::Result<St
 
 fn subir(pantalla: &mut Option<Pantalla>, archivo: &std::path::Path, nombre: &str) -> std::io::Result<String> {
     let p = conectada(pantalla)?;
-    let ruta = p.subir(archivo, nombre, |parte| icono::progreso(tr("Subiendo vídeo", "Uploading video"), parte))?;
+    let ruta = p.subir(archivo, nombre, &icono::CANCELAR, |parte| icono::progreso(tr("Subiendo vídeo", "Uploading video"), parte))?;
     icono::ESTADO.lock().unwrap().videos = lista(p)?;
     Ok(ruta)
 }
@@ -713,6 +713,7 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                             }
                             (video, tema) = (Some(Puesto::new(ruta)?), None);
                         }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
                         Err(e) => icono::avisar(&e.to_string()),
                     }
                     icono::acabar(&archivo);
@@ -753,8 +754,10 @@ fn trabajar(segundos: f64, imagen: Option<String>, pedidos: Receiver<Pedido>) ->
                     video = None;
                     icono::ESTADO.lock().unwrap().actual = None;
                 }
-                Err(e) if e.kind() == ErrorKind::StorageFull && v.tema.is_some() => {
-                    icono::avisar(&trf!("El vídeo del tema no cabe en la pantalla; se ve sin él. {e}", "The theme video does not fit on the screen; it is shown without it. {e}"));
+                Err(e) if [ErrorKind::StorageFull, ErrorKind::Interrupted].contains(&e.kind()) && v.tema.is_some() => {
+                    if e.kind() == ErrorKind::StorageFull {
+                        icono::avisar(&trf!("El vídeo del tema no cabe en la pantalla; se ve sin él. {e}", "The theme video does not fit on the screen; it is shown without it. {e}"));
+                    }
                     tema = video.take().and_then(|v| Some((v.ruta, v.tema?)));
                     pantalla = None;
                 }

@@ -4,12 +4,15 @@ Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL
 
 **Novedades:**
 
-- **Pase de fotos:** *Añadir vídeo o fotos…* admite varias fotos a la vez (JPG, PNG, WebP o BMP). Se ven enteras, con la hora y
-  los datos encima, y cambian solas cada 3 a 60 segundos.
-- **Ventana propia para el pase:** enseña cómo queda cada foto antes de crearlo, y deja apoyarlas en un lado de la pantalla.
-- **Editar un pase ya hecho**, si las fotos siguen en el PC.
+- **Pase de fotos más completo:** ordenar arrastrando las miniaturas, quitar y añadir fotos, GIF que se mueven y fotos HEIC del
+  iPhone.
+- **El tiempo que hace:** escribe tu ciudad en los ajustes y marca ese dato. Viene de open-meteo.com; solo se le manda la ciudad.
+- **Más datos del PC:** voltajes, vueltas de los ventiladores, bomba de agua, RAM en GB y temperatura del disco.
+- **Temas del programa original más fieles:** gráficas, agujas, el tiempo, y barras a trozos, con degradado y con contorno.
+- **Cancelar también la subida** de un vídeo, no solo la conversión.
+- **Botón «Ubicación…»:** dice dónde está guardado cada tema, vídeo o pase.
 
-Los pases necesitan ffmpeg, como los vídeos. Aún no admiten GIF ni fotos HEIC.
+Los pases necesitan ffmpeg, como los vídeos. Las HEIC necesitan además las extensiones HEIF y HEVC de Microsoft Store.
 
 Los datos de la gráfica son solo para AMD. Los de la CPU, salvo el uso, necesitan LibreHardwareMonitor y se han probado con un Ryzen.
 
@@ -31,12 +34,15 @@ Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-
 
 **What is new:**
 
-- **Photo slideshow:** *Add video or photos…* takes several photos at once (JPG, PNG, WebP or BMP). They are shown whole, with the
-  time and stats on top, and change by themselves every 3 to 60 seconds.
-- **A window of its own for the slideshow:** it shows how each photo looks before creating it, and lets you rest them on one side.
-- **Edit an existing slideshow**, if the photos are still on the PC.
+- **A more complete photo slideshow:** reorder by dragging the thumbnails, remove and add photos, moving GIFs and iPhone HEIC
+  photos.
+- **The weather:** type your city in the settings and tick that stat. It comes from open-meteo.com; only the city is sent.
+- **More PC stats:** voltages, fan speeds, water pump, RAM in GB and disk temperature.
+- **Themes from the original program look closer to it:** charts, hands, the weather, and segmented, gradient and outlined bars.
+- **Uploads can be cancelled too**, not just conversions.
+- **“Location…” button:** tells you where each theme, video or slideshow is stored.
 
-Slideshows need ffmpeg, like videos. GIF and HEIC photos are not supported in them yet.
+Slideshows need ffmpeg, like videos. HEIC photos also need the HEIF and HEVC extensions from the Microsoft Store.
 
 GPU stats are for AMD only. CPU stats other than usage need LibreHardwareMonitor and have been tested with a Ryzen.
 

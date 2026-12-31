@@ -556,7 +556,7 @@ pub fn abrir() -> Result<()> {
         nuevo(w!("EDIT"), &tiempo::ciudad(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, CIUDAD, [808, 297, 152, 24])?;
 
         nuevo(s, "", 0, AVISO, [0, 344, 560, 22])?;
-        nuevo(b, tr("Cancelar conversión", "Cancel conversion"), boton, PARAR, [566, 338, 150, 30])?;
+        nuevo(b, tr("Cancelar", "Cancel"), boton, PARAR, [566, 338, 150, 30])?;
         nuevo(b, tr("Aplicar", "Apply"), boton | BS_DEFPUSHBUTTON as u32, IDOK.0, [732, 338, 110, 30])?;
         nuevo(b, tr("Cerrar", "Close"), boton, IDCANCEL.0, [850, 338, 110, 30])?;
 

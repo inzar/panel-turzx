@@ -94,7 +94,7 @@ To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` o
 
 ## Known limitations
 
-- The screen freezes while a video is uploading, and the upload cannot be cancelled.
+- The screen freezes while a video is uploading. You can cancel it; the screen takes up to about 15 seconds to let go.
 - In themes, FPS are shown as “--”. The CPU fan and the water pump need the motherboard enabled in
   LibreHardwareMonitor (*File → Hardware → Motherboard*), and the disk temperature needs an NVMe disk.
 - In themes, some animations are not shown yet; you are told what is missing when
