@@ -84,7 +84,7 @@ struct Ajustes {
     /// Lo que se ha marcado en la ventana.
     elegido: General,
     giro: u8,
-    visibles: [bool; 3],
+    visibles: [bool; 4],
     /// Hasta cuándo se espera a que lo aplicado sea verdad.
     espera: Option<Instant>,
     previa: RgbImage,
@@ -194,7 +194,7 @@ impl Ajustes {
             let liso = || RgbImage::from_pixel(16, 16, Rgb([90, 100, 120]));
             image::open(diseno::vista(&v)).map_or_else(|_| liso(), |i| i.into_rgb8())
         });
-        let img = previa(d, fondo, e.encima).unwrap_or_default(); // sin fuentes no habría panel
+        let img = previa(d, fondo, e.encima, !e.ciudad.is_empty()).unwrap_or_default(); // sin fuentes no habría panel
         self.encoger(img);
     }
 
@@ -270,10 +270,12 @@ impl Ajustes {
             self.marcar(MEDIDA + id as i32, medidas::esta(e.vistos, id));
             self.activar(MEDIDA + id as i32, self.tema.is_none()); // un tema trae los suyos
         }
+        self.marcar(MEDIDA + medidas::MANANA as i32, medidas::esta(e.vistos, medidas::MANANA));
+        self.activar(MEDIDA + medidas::MANANA as i32, self.tema.is_none());
         let video = self.video().is_some();
         self.marcar(ENCIMA, e.encima);
         self.activar(ENCIMA, video);
-        for i in 0..3 {
+        for i in 0..4 {
             self.marcar(VER + i, self.visibles[i as usize]);
             self.activar(VER + i, video && e.encima);
         }
@@ -441,7 +443,7 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     });
                 }
                 ENCIMA => cambiar(|a| a.elegido.encima ^= true),
-                _ if (VER..VER + 3).contains(&id) => cambiar(|a| a.visibles[(id - VER) as usize] ^= true),
+                _ if (VER..VER + 4).contains(&id) => cambiar(|a| a.visibles[(id - VER) as usize] ^= true),
                 NIVEL if aviso == CBN_SELCHANGE => {
                     let i = elegido(CB_GETCURSEL) as usize;
                     cambiar(|a| a.elegido.brillo.nivel = NIVELES.get(i).copied());
@@ -451,7 +453,9 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let n = unsafe { GetWindowTextW(HWND(lp.0 as _), &mut t) } as usize;
                     con(|a| {
                         a.elegido.ciudad = String::from_utf16_lossy(&t[..n]).trim().into();
-                        a.informar(); // sin refrescar: la vista previa no cambia
+                        a.dibujar_previa(); // sin refrescar, que movería la lista en cada letra
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                        a.informar();
                     });
                 }
                 APAGAR => cambiar(|a| a.elegido.brillo.apagar ^= true),
@@ -538,22 +542,23 @@ pub fn abrir() -> Result<()> {
             nuevo(b, &medidas::etiqueta(id), casilla, MEDIDA + id as i32, sitio)?;
         }
 
-        nuevo(b, tr("Sobre el vídeo", "Over the video"), grupo, -1, [696, 0, 264, 146])?;
+        nuevo(b, tr("Sobre el vídeo", "Over the video"), grupo, -1, [696, 0, 264, 108])?;
         nuevo(b, tr("Mostrar información", "Show information"), casilla, ENCIMA, [710, 24, 236, 22])?;
         for (i, nombre) in diseno::nombres().into_iter().enumerate() {
-            nuevo(b, nombre, casilla, VER + i as i32, [730, 50 + i as i32 * 26, 200, 22])?;
+            nuevo(b, nombre, casilla, VER + i as i32, [730 + i as i32 % 2 * 110, 50 + i as i32 / 2 * 26, 104, 22])?;
         }
-        nuevo(b, tr("Brillo", "Brightness"), grupo, -1, [696, 158, 264, 130])?;
-        let niveles = nuevo(w!("COMBOBOX"), "", lista, NIVEL, [710, 184, 110, 200])?;
-        nuevo(b, tr("Apagarla a unas horas", "Turn it off at certain hours"), casilla, APAGAR, [710, 222, 236, 22])?;
-        nuevo(s, tr("de", "from"), 0, -1, [710, 258, 34, 22])?;
-        let desde = nuevo(w!("COMBOBOX"), "", lista, DESDE, [746, 254, 78, 260])?;
-        nuevo(s, tr("a", "to"), CENTRADO, -1, [826, 258, 24, 22])?;
-        let hasta = nuevo(w!("COMBOBOX"), "", lista, HASTA, [852, 254, 78, 260])?;
+        nuevo(b, tr("Brillo", "Brightness"), grupo, -1, [696, 116, 264, 116])?;
+        let niveles = nuevo(w!("COMBOBOX"), "", lista, NIVEL, [710, 138, 110, 200])?;
+        nuevo(b, tr("Apagarla a unas horas", "Turn it off at certain hours"), casilla, APAGAR, [710, 170, 236, 22])?;
+        nuevo(s, tr("de", "from"), 0, -1, [710, 202, 34, 22])?;
+        let desde = nuevo(w!("COMBOBOX"), "", lista, DESDE, [746, 198, 78, 260])?;
+        nuevo(s, tr("a", "to"), CENTRADO, -1, [826, 202, 24, 22])?;
+        let hasta = nuevo(w!("COMBOBOX"), "", lista, HASTA, [852, 198, 78, 260])?;
 
-        nuevo(s, tr("Ciudad (tiempo):", "City (weather):"), 0, -1, [700, 300, 104, 22])?;
+        nuevo(b, tr("Tiempo: ciudad, región, país", "Weather: city, region, country"), grupo, -1, [696, 238, 264, 84])?;
         // no se vuelve a escribir desde el programa: avisaría de un cambio con AJUSTES cogido
-        nuevo(w!("EDIT"), &tiempo::ciudad(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, CIUDAD, [808, 297, 152, 24])?;
+        nuevo(w!("EDIT"), &tiempo::ciudad(), WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32, CIUDAD, [710, 262, 236, 24])?;
+        nuevo(b, tr("Mostrar también mañana", "Show tomorrow too"), casilla, MEDIDA + medidas::MANANA as i32, [710, 293, 236, 22])?;
 
         nuevo(s, "", 0, AVISO, [0, 344, 560, 22])?;
         nuevo(b, tr("Cancelar", "Cancel"), boton, PARAR, [566, 338, 150, 30])?;

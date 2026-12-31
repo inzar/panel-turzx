@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! El tiempo que hace en la ciudad elegida, de open-meteo.com: gratis y sin registrarse. Solo se le manda la ciudad, y
-//! solo si hay una escrita y se está viendo ese dato.
+//! solo si hay una escrita y se está viendo.
 use crate::diseno::{apuntar, todos};
 use crate::icono::avisar;
 use panel_turzx::idioma::tr;
@@ -11,8 +11,10 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::Foundation::Uri;
+use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Globalization::{FIND_FROMSTART, FindNLSStringEx, LINGUISTIC_IGNORECASE, LINGUISTIC_IGNOREDIACRITIC};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 
 /// Con este nombre se guarda, junto a los diseños.
 const CLAVE: &str = "ciudad";
@@ -25,7 +27,57 @@ const CADUCA: Duration = Duration::from_secs(2 * 3600);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tiempo {
     pub grados: f64,
-    pub cielo: &'static str,
+    pub cielo: Cielo,
+    pub de_dia: bool,
+    /// Mínima y máxima.
+    pub hoy: (f64, f64),
+    pub manana: (Cielo, f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cielo {
+    Claro,
+    Nubes,
+    Nublado,
+    Niebla,
+    Llovizna,
+    Lluvia,
+    Nieve,
+    Tormenta,
+    /// Un código que no se conoce.
+    Nada,
+}
+
+impl Cielo {
+    /// Los códigos son los de la OMM.
+    fn de_codigo(codigo: u64) -> Self {
+        match codigo {
+            0 | 1 => Cielo::Claro,
+            2 => Cielo::Nubes,
+            3 => Cielo::Nublado,
+            45 | 48 => Cielo::Niebla,
+            51..=57 => Cielo::Llovizna,
+            61..=67 | 80..=82 => Cielo::Lluvia,
+            71..=77 | 85 | 86 => Cielo::Nieve,
+            95..=99 => Cielo::Tormenta,
+            _ => Cielo::Nada,
+        }
+    }
+
+    pub fn nombre(self, de_dia: bool) -> &'static str {
+        match self {
+            Cielo::Claro if de_dia => tr("Soleado", "Sunny"),
+            Cielo::Claro => tr("Despejado", "Clear"),
+            Cielo::Nubes => tr("Con nubes", "Cloudy"),
+            Cielo::Nublado => tr("Nublado", "Overcast"),
+            Cielo::Niebla => tr("Niebla", "Fog"),
+            Cielo::Llovizna => tr("Llovizna", "Drizzle"),
+            Cielo::Lluvia => tr("Lluvia", "Rain"),
+            Cielo::Nieve => tr("Nieve", "Snow"),
+            Cielo::Tormenta => tr("Tormenta", "Storm"),
+            Cielo::Nada => tr("Tiempo", "Weather"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -80,7 +132,7 @@ fn preguntar(ciudad: String, sitio: Option<(f64, f64)>) {
         }
     };
     let ahora = hallado.as_ref().and_then(|((la, lo), _)| {
-        interpretar(&pedir(&format!("https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,weather_code,is_day"))?)
+        interpretar(&pedir(&format!("https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_min,temperature_2m_max&forecast_days=2&timezone=auto"))?)
     });
     let mut e = ESTADO.lock().unwrap();
     if e.ciudad != ciudad {
@@ -92,7 +144,7 @@ fn preguntar(ciudad: String, sitio: Option<(f64, f64)>) {
             avisar(&trf!("Se verá el tiempo de {nombre}.", "Showing the weather for {nombre}."));
         }
     } else if std::mem::take(&mut e.nueva) {
-        avisar(&trf!("No encuentro la ciudad «{ciudad}».", "City “{ciudad}” not found."));
+        avisar(&trf!("No encuentro «{ciudad}». Escríbela así: ciudad, país.", "“{ciudad}” not found. Type it like this: city, country."));
     }
     if let Some(t) = ahora {
         e.ultimo = Some((Instant::now(), t));
@@ -109,35 +161,33 @@ fn pedir(url: &str) -> Option<Value> {
     serde_json::from_slice(&r.stdout).ok()
 }
 
-/// La primera ciudad, que es la más grande, de las que están en lo que se ha escrito tras la coma. Y cómo se llama.
+/// Si una palabra está en otra, sin mirar acentos ni mayúsculas.
+fn contiene(texto: &str, parte: &str) -> bool {
+    let (t, p) = (HSTRING::from(texto), HSTRING::from(parte));
+    unsafe { FindNLSStringEx(PCWSTR::null(), FIND_FROMSTART | LINGUISTIC_IGNORECASE.0 | LINGUISTIC_IGNOREDIACRITIC.0, &t, &p, None, None, None, LPARAM(0)) >= 0 }
+}
+
+/// La primera ciudad, que es la más grande, de las que están en todo lo que se ha escrito tras las comas. Y cómo se llama.
 fn buscar(r: &Value, escrito: &str) -> Option<((f64, f64), String)> {
-    let detras = escrito.split_once(',').map_or("", |p| p.1).trim().to_lowercase();
+    let detras: Vec<_> = escrito.split(',').skip(1).map(str::trim).filter(|p| !p.is_empty()).collect();
     r["results"].as_array()?.iter().find_map(|c| {
         let partes: Vec<_> = ["name", "admin1", "country"].iter().filter_map(|n| c[*n].as_str()).collect();
-        let cuadra = partes.iter().skip(1).any(|p| p.to_lowercase().contains(&detras)) || detras.is_empty();
+        let donde: Vec<_> = ["admin1", "admin2", "admin3", "country"].iter().filter_map(|n| c[*n].as_str()).collect();
+        let cuadra = detras.iter().all(|d| donde.iter().any(|p| contiene(p, d)));
         cuadra.then(|| Some(((c["latitude"].as_f64()?, c["longitude"].as_f64()?), partes.join(", "))))?
     })
 }
 
 fn interpretar(r: &Value) -> Option<Tiempo> {
-    let a = &r["current"];
-    Some(Tiempo { grados: a["temperature_2m"].as_f64()?, cielo: cielo(a["weather_code"].as_u64()?, a["is_day"] != 0) })
-}
-
-/// Los códigos son los de la OMM.
-pub fn cielo(codigo: u64, de_dia: bool) -> &'static str {
-    match codigo {
-        0 | 1 if de_dia => tr("Soleado", "Sunny"),
-        0 | 1 => tr("Despejado", "Clear"),
-        2 => tr("Con nubes", "Cloudy"),
-        3 => tr("Nublado", "Overcast"),
-        45 | 48 => tr("Niebla", "Fog"),
-        51..=57 => tr("Llovizna", "Drizzle"),
-        61..=67 | 80..=82 => tr("Lluvia", "Rain"),
-        71..=77 | 85 | 86 => tr("Nieve", "Snow"),
-        95..=99 => tr("Tormenta", "Storm"),
-        _ => tr("Tiempo", "Weather"),
-    }
+    let (a, dias) = (&r["current"], &r["daily"]);
+    let grados = |cual: &str, dia: usize| dias[cual][dia].as_f64();
+    Some(Tiempo {
+        grados: a["temperature_2m"].as_f64()?,
+        cielo: Cielo::de_codigo(a["weather_code"].as_u64()?),
+        de_dia: a["is_day"] != 0,
+        hoy: (grados("temperature_2m_min", 0)?, grados("temperature_2m_max", 0)?),
+        manana: (Cielo::de_codigo(dias["weather_code"][1].as_u64()?), grados("temperature_2m_min", 1)?, grados("temperature_2m_max", 1)?),
+    })
 }
 
 #[cfg(test)]
@@ -151,9 +201,15 @@ mod tests {
         let r = json!({ "results": [c("Argentina", -31.0), c("España", 37.0)] });
         assert_eq!(buscar(&r, "Córdoba").unwrap(), ((-31.0, 1.0), "Córdoba, Argentina".into()));
         assert_eq!(buscar(&r, "córdoba , españa").unwrap().0.0, 37.0);
+        let r2 = json!({ "results": [c("Brasil", 1.0), { "name": "Mérida", "admin1": "Yucatán", "country": "México", "latitude": 20.9, "longitude": -89.6 }] });
+        for escrito in ["Merida, Yucatan, México", "mérida,mexico", "Merida, YUCATÁN,"] {
+            assert_eq!(buscar(&r2, escrito).unwrap(), ((20.9, -89.6), "Mérida, Yucatán, México".into()));
+        }
+        assert_eq!(buscar(&r2, "Merida, Yucatan, Brasil"), None);
         assert_eq!((buscar(&r, "Córdoba, Francia"), buscar(&json!({ "generationtime_ms": 1 }), "x")), (None, None));
-        let t = interpretar(&json!({ "current": { "temperature_2m": -3.6, "weather_code": 0, "is_day": 0 } })).unwrap();
-        assert_eq!((t.grados, t.cielo), (-3.6, tr("Despejado", "Clear")));
+        let dias = json!({ "weather_code": [3, 61], "temperature_2m_min": [-5.0, 1.5], "temperature_2m_max": [4.0, 9.0] });
+        let t = interpretar(&json!({ "current": { "temperature_2m": -3.6, "weather_code": 0, "is_day": 0 }, "daily": dias })).unwrap();
+        assert_eq!(t, Tiempo { grados: -3.6, cielo: Cielo::Claro, de_dia: false, hoy: (-5.0, 4.0), manana: (Cielo::Lluvia, 1.5, 9.0) });
         assert_eq!(interpretar(&json!({ "error": true })), None);
     }
 
@@ -162,7 +218,7 @@ mod tests {
     #[ignore]
     fn tiempo_de_verdad() {
         crate::datos::iniciar_com();
-        *ESTADO.lock().unwrap() = Estado { ciudad: "Córdoba, Argentina".into(), ..Default::default() };
+        *ESTADO.lock().unwrap() = Estado { ciudad: std::env::var("CIUDAD").unwrap_or("Córdoba, Argentina".into()), ..Default::default() };
         assert_eq!(leer(), None); // no espera
         std::thread::sleep(Duration::from_secs(6));
         let t = leer().unwrap();

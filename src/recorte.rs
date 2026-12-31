@@ -90,7 +90,7 @@ struct Vista {
     corte: f64,
     diseno: Diseno,
     /// Las cajas ya dibujadas.
-    dibujos: [Option<RgbImage>; 3],
+    dibujos: [Option<RgbImage>; 4],
     agarre: Agarre,
     /// Caja que mueven las flechas y agranda la rueda; None = la franja.
     elegida: Option<usize>,
@@ -136,7 +136,7 @@ impl Vista {
 
     /// Las cajas que se ven, de abajo arriba.
     fn cajas(&self) -> Vec<usize> {
-        if self.con_datos { self.diseno.puestas(true).collect() } else { Vec::new() }
+        if self.con_datos { self.diseno.puestas(true, true).collect() } else { Vec::new() }
     }
 
     fn que_hay(&self, (x, y): (f64, f64)) -> Agarre {
@@ -240,7 +240,7 @@ impl Vista {
                 // sin fuentes no habría panel; se deja la caja vacía
                 let vistos = self.diseno.vistos;
                 let letras = Letras::new(diseno::escala(i, cw, ch, vistos) as f32);
-                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &medidas::ejemplo(vistos), vistos, Some(&crate::cancion()), &l));
+                let dibujo = letras.map(|l| bloque(i, (cw, ch), &unsafe { GetLocalTime() }, &medidas::ejemplo(vistos | 1 << medidas::TIEMPO), vistos, Some(&crate::cancion()), &l));
                 self.dibujos[i] = Some(dibujo.unwrap_or_default());
             }
             let mut punto = |px: u32, py: u32, f: &dyn Fn(usize, u8) -> u8| {
@@ -576,7 +576,7 @@ unsafe extern "system" fn mensajes(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 rotular(hwnd);
             }
             POSTURA | DURACION if (wp.0 >> 16) as u32 == CBN_CLOSEUP => soltar_lista(hwnd),
-            id if (VER..VER + 3).contains(&id) => cambiar(hwnd, |v| {
+            id if (VER..VER + 4).contains(&id) => cambiar(hwnd, |v| {
                 let i = (id - VER) as usize;
                 v.diseno.visibles[i] = !v.diseno.visibles[i]; // la casilla se marca sola
                 v.elegida = None;
@@ -692,17 +692,17 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
         };
         hijo(w!("STATIC"), &ayuda.into(), 0, -1, m, base + px(12.0), ancho - 2 * m, px(22.0))?;
         if con_datos {
-            hijo(w!("STATIC"), &tr("Mostrar:", "Show:").into(), 0, -1, m, base + px(43.0), px(60.0), px(22.0))?;
+            hijo(w!("STATIC"), &tr("Mostrar:", "Show:").into(), 0, -1, m, base + px(43.0), px(58.0), px(22.0))?;
             for (i, nombre) in diseno::nombres().into_iter().enumerate() {
-                let x = m + px(66.0) + i as i32 * px(90.0);
-                let c = hijo(w!("BUTTON"), &nombre.into(), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, VER + i as i32, x, base + px(42.0), px(84.0), px(22.0))?;
+                let x = m + px(60.0) + i as i32 * px(76.0);
+                let c = hijo(w!("BUTTON"), &nombre.into(), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, VER + i as i32, x, base + px(42.0), px(74.0), px(22.0))?;
                 SendMessageW(c, BM_SETCHECK, Some(WPARAM(visibles[i] as usize)), None);
             }
         }
         if son_fotos {
-            hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(352.0), base + px(43.0), px(76.0), px(22.0))?;
+            hijo(w!("STATIC"), &tr("Cada foto:", "Each photo:").into(), 0, -1, m + px(368.0), base + px(43.0), px(74.0), px(22.0))?;
             // el alto incluye la lista desplegada
-            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, DURACION, m + px(430.0), base + px(40.0), px(120.0), px(220.0))?;
+            let lista = hijo(w!("COMBOBOX"), &HSTRING::new(), WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32, DURACION, m + px(444.0), base + px(40.0), px(116.0), px(220.0))?;
             for s in DURACIONES {
                 SendMessageW(lista, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(trf!("{s} segundos", "{s} seconds")).as_ptr() as isize)));
             }
@@ -759,7 +759,7 @@ fn abrir(titulo: &str, mut vista: Vista) -> io::Result<Option<Vista>> {
 fn nueva(foto: RgbImage, diseno: Diseno, con_datos: bool) -> Vista {
     Vista {
         origen: None, fotos: Vec::new(), minis: Default::default(), desliz: 0, ordenando: false, ancho: 0, suelta: None, editando: false, segundos: 0.0, momento: 0, foto, x: 0, escala: escala_windows(), con_datos, corte: 0.5, diseno,
-        dibujos: [None, None, None], agarre: Agarre::Franja, elegida: None, raton: (0.0, 0.0), inicio: None, aceptado: false, otra_forma: false,
+        dibujos: [None, None, None, None], agarre: Agarre::Franja, elegida: None, raton: (0.0, 0.0), inicio: None, aceptado: false, otra_forma: false,
     }
 }
 

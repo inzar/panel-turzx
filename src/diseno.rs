@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Dónde van la hora, los datos y la música sobre cada vídeo, cuáles se ven, y cómo está puesta la pantalla. Se guarda en el PC.
+//! Dónde van la hora, los datos, la música y el tiempo sobre cada vídeo, cuáles se ven, y cómo está puesta la pantalla. Se guarda en el PC.
 use crate::medidas;
 use panel_turzx::idioma::tr;
 use panel_turzx::pantalla::{ALTO, ANCHO, Encima, Zona};
@@ -12,11 +12,12 @@ use std::sync::atomic::Ordering::Relaxed;
 /// Antes las cajas se guardaban como una escala sobre este ancho y alto.
 const TAMANOS: [(f64, f64); 3] = [(530.0, 340.0), (460.0, 420.0), (830.0, 380.0)];
 /// De las cajas.
-pub fn nombres() -> [&'static str; 3] {
-    tr(["Hora", "Datos", "Música"], ["Clock", "PC stats", "Music"])
+pub fn nombres() -> [&'static str; 4] {
+    tr(["Hora", "Datos", "Música", "Tiempo"], ["Clock", "PC stats", "Music", "Weather"])
 }
 
 pub const MUSICA: usize = 2;
+pub const TIEMPO: usize = 3;
 /// Con este nombre se guarda la postura del panel; los vídeos acaban en .mp4.
 pub const PANEL: &str = "panel";
 /// Y con este, los datos que se ven.
@@ -54,6 +55,27 @@ pub fn hora(w: f64, h: f64) -> (bool, f64) {
     (al_lado > debajo, al_lado.max(debajo))
 }
 
+/// Cómo se reparte el recuadro del tiempo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reparto {
+    /// Todo en una fila.
+    Fila,
+    /// Hoy en una fila y mañana en otra.
+    Filas,
+    /// Todo de arriba abajo.
+    Columna,
+}
+
+/// El reparto que deja las letras más grandes, y su escala.
+pub fn tiempo(w: f64, h: f64, manana: bool) -> (Reparto, f64) {
+    let huecos: &[_] = if manana {
+        &[(Reparto::Fila, 850.0, 140.0), (Reparto::Filas, 600.0, 235.0), (Reparto::Columna, 300.0, 470.0)]
+    } else {
+        &[(Reparto::Fila, 600.0, 140.0), (Reparto::Columna, 300.0, 380.0)]
+    };
+    huecos.iter().map(|&(r, a, b)| (r, (w / a).min(h / b))).fold((Reparto::Fila, 0.0), |a, b| if b.1 > a.1 { b } else { a })
+}
+
 /// Dónde va cada cosa en el recuadro de la música.
 pub struct Reproductor {
     pub escala: f64,
@@ -87,6 +109,7 @@ pub fn escala(i: usize, w: f64, h: f64, vistos: u64) -> f64 {
     match i {
         0 => hora(w, h).1,
         MUSICA => reproductor(w, h).escala,
+        TIEMPO => tiempo(w, h, medidas::esta(vistos, medidas::MANANA)).1,
         _ => columnas(w, h, vistos).1,
     }
 }
@@ -99,8 +122,8 @@ pub struct Diseno {
     /// El giro con el que se convirtió el archivo. Si no es el mismo, la pantalla le da media vuelta al reproducirlo.
     pub archivo: u8,
     /// En el orden de nombres().
-    pub cajas: [Caja; 3],
-    pub visibles: [bool; 3],
+    pub cajas: [Caja; 4],
+    pub visibles: [bool; 4],
     /// Archivo del PC del que salió el vídeo; vacío si no se sabe.
     pub origen: String,
     /// Lo que dura cada foto, si es un pase.
@@ -115,11 +138,11 @@ impl Diseno {
     pub fn nuevo(giro: u8) -> Self {
         let caja = |x, y, w, h| Caja { x, y, w, h };
         let cajas = if giro % 2 == 0 {
-            [caja(5.0, 70.0, 530.0, 340.0), caja(1430.0, 20.0, 460.0, 420.0), caja(711.0, 245.0, 498.0, 228.0)]
+            [caja(5.0, 70.0, 530.0, 340.0), caja(1430.0, 20.0, 460.0, 420.0), caja(711.0, 245.0, 498.0, 228.0), caja(711.0, 120.0, 498.0, 115.0)]
         } else {
-            [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0)]
+            [caja(15.0, 60.0, 450.0, 289.0), caja(10.0, 1440.0, 460.0, 420.0), caja(3.0, 1200.0, 473.0, 216.0), caja(15.0, 365.0, 450.0, 115.0)]
         };
-        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 3], origen: String::new(), segundos: 10, lado: 0.5, vistos: medidas::VISTOS.load(Relaxed) }
+        Diseno { giro: giro % 4, archivo: giro % 4, cajas, visibles: [true; 4], origen: String::new(), segundos: 10, lado: 0.5, vistos: medidas::VISTOS.load(Relaxed) }
     }
 
     /// Lo mismo en otra postura; al pasar de horizontal a vertical las cajas vuelven a su sitio inicial.
@@ -165,14 +188,26 @@ impl Diseno {
         }
     }
 
-    /// Las cajas que se ven; la de la música, solo si `suena` algo.
-    pub fn puestas(&self, suena: bool) -> impl Iterator<Item = usize> {
-        (0..3).filter(move |&i| self.visibles[i] && (i != MUSICA || suena))
+    /// Las cajas que se ven; la de la música, solo si `suena` algo, y la del tiempo, solo si se sabe.
+    pub fn puestas(&self, suena: bool, tiempo: bool) -> impl Iterator<Item = usize> {
+        (0..4).filter(move |&i| self.visibles[i] && (i != MUSICA || suena) && (i != TIEMPO || tiempo))
+    }
+
+    /// Lleva una caja al primer sitio donde no pise a las demás; si no hay, se queda donde está.
+    fn apartar(&mut self, i: usize) {
+        let ((w, h), c) = (self.lienzo(), self.cajas[i]);
+        let pisa = |x: f64, y: f64| {
+            (0..4).filter(|&j| j != i && self.visibles[j]).map(|j| self.cajas[j]).any(|o| x < o.x + o.w && o.x < x + c.w && y < o.y + o.h && o.y < y + c.h)
+        };
+        let sitios = (0..=h - c.h as u32).step_by(10).flat_map(|y| (0..=w - c.w as u32).step_by(10).map(move |x| (x as f64, y as f64)));
+        if let Some((x, y)) = std::iter::once((c.x, c.y)).chain(sitios).find(|s| !pisa(s.0, s.1)) {
+            (self.cajas[i].x, self.cajas[i].y) = (x, y);
+        }
     }
 
     /// Lo que tapa el vídeo.
-    pub fn encima(&self, suena: bool) -> Encima {
-        let zonas: Vec<_> = self.puestas(suena).map(|i| self.girada(self.rect(i))).collect();
+    pub fn encima(&self, suena: bool, tiempo: bool) -> Encima {
+        let zonas: Vec<_> = self.puestas(suena, tiempo).map(|i| self.girada(self.rect(i))).collect();
         let ((x, y, ..), c) = (self.rect(MUSICA), self.cajas[MUSICA]);
         let (cx, cy, lado) = reproductor(c.w, c.h).caratula;
         let (x, y) = (x + cx as u32, y + cy as u32);
@@ -190,11 +225,15 @@ impl Diseno {
         d.origen = v["origen"].as_str().unwrap_or_default().into();
         d.segundos = v["segundos"].as_u64().map_or(d.segundos, |s| s.clamp(1, 60) as u32);
         d.lado = v["lado"].as_f64().map_or(d.lado, |l| l.clamp(0.0, 1.0));
-        for i in 0..3 {
+        for i in 0..4 {
             d.visibles[i] = v["visibles"][i].as_bool().unwrap_or(true);
             let n = |j: usize| v["cajas"][i][j].as_f64();
-            if i == MUSICA && v["cajas"][i].is_null() {
-                continue; // guardado antes de que hubiera música
+            if i >= MUSICA && v["cajas"][i].is_null() {
+                // guardado antes de que hubiera música o tiempo
+                if i == TIEMPO {
+                    d.apartar(i);
+                }
+                continue;
             }
             let (w, h) = match n(3) {
                 Some(h) => (n(2)?, h),
@@ -256,7 +295,8 @@ pub fn guardar(ruta: &str, diseno: Option<&Diseno>) -> io::Result<()> {
 
 /// Los datos que se ven, un bit cada uno.
 pub fn leer_vistos() -> u64 {
-    todos().get(VISTOS).and_then(Value::as_u64).unwrap_or(medidas::DE_SERIE)
+    // el tiempo era un dato más antes de tener su recuadro
+    todos().get(VISTOS).and_then(Value::as_u64).unwrap_or(medidas::DE_SERIE) & !(1 << medidas::TIEMPO)
 }
 
 pub fn guardar_vistos(vistos: u64) -> io::Result<()> {
@@ -304,10 +344,10 @@ mod tests {
             let mut d = Diseno::nuevo(giro);
             assert_eq!(Diseno::de_json(&d.a_json()).unwrap(), d); // las de serie ya caben
             for (x, y, w, h) in [(-50.0, -9.0, 1.0, 1.0), (9999.0, 9999.0, 9e4, 9e4), (333.3, 77.7, 400.7, 111.1), (9999.0, 9999.0, 170.0, 470.0)] {
-                for i in 0..3 {
+                for i in 0..4 {
                     d.poner(i, Caja { x, y, w, h });
                 }
-                assert!(d.encima(true).zonas.iter().all(|&(a, b, c, e)| a < c && b < e && c <= ANCHO && e <= ALTO), "{d:?}");
+                assert!(d.encima(true, true).zonas.iter().all(|&(a, b, c, e)| a < c && b < e && c <= ANCHO && e <= ALTO), "{d:?}");
             }
         }
         assert!(Diseno::de_json(&json!({ "giro": 1 })).is_none());
@@ -318,9 +358,9 @@ mod tests {
         assert_eq!((grande.cajas[0].w, grande.cajas[0].h), (318.0, 204.0));
         grande.agrandar(0, 100.0);
         assert!(grande.cajas[0].h == 480.0 && (grande.cajas[0].w - 748.0).abs() < 3.0);
-        let mut d = Diseno { visibles: [false, true, true], ..viejo };
+        let mut d = Diseno { visibles: [false, true, true, true], ..viejo };
         assert_eq!(Diseno::de_json(&d.a_json()).unwrap(), d);
-        assert_eq!((d.encima(true).zonas.len(), d.encima(false).zonas.len()), (2, 1));
+        assert_eq!((d.encima(true, true).zonas.len(), d.encima(false, true).zonas.len(), d.encima(false, false).zonas.len()), (3, 2, 1));
         let de_pie = d.clone().con_giro(3);
         assert_eq!((de_pie.cajas, de_pie.visibles), (Diseno::nuevo(3).cajas, d.visibles));
         let vuelto = d.clone().con_giro(2);
@@ -331,7 +371,11 @@ mod tests {
         assert!(mismo(("/v/uno.mp4", &de("")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));
         assert!(!mismo(("/v/uno.mp4", &de("C:/otro/uno.mkv")), ("/v/uno-2.mp4", &de("C:/uno.mkv"))));
         assert!(!mismo(("/v/uno.mp4", &de("")), ("/v/uno-dos.mp4", &de(""))));
-        d.visibles = [false; 3];
-        assert!(d.encima(true) == Encima::default());
+        // lo guardado sin el recuadro del tiempo: va a un hueco libre, contando solo las cajas que se ven
+        let ocupado = |visibles: Value| Diseno::de_json(&json!({ "giro": 0, "visibles": visibles, "cajas": [[0, 0, 600, 480], [1400, 20, 500, 440], [880, 19, 498, 440]] })).unwrap().cajas[TIEMPO];
+        assert_eq!((ocupado(json!([false, true, true])).x, ocupado(json!([true, true, false])).x), (0.0, 711.0));
+        assert_eq!(ocupado(json!([true, true, true])), Diseno::nuevo(0).cajas[TIEMPO]); // no cabe en ningún lado
+        d.visibles = [false; 4];
+        assert!(d.encima(true, true) == Encima::default());
     }
 }

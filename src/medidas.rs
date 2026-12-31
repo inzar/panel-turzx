@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Los datos del PC que se pueden enseñar, cuáles se han elegido y sus lecturas.
 use crate::datos::{Cpu, Radeon, Red, Sensores, disco, discos, iniciar_com, ram, ram_instalada, temperatura_disco, volumen};
-use crate::tiempo;
+use crate::tiempo::{self, Cielo, Tiempo};
 use panel_turzx::idioma::{espanol, tr};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
@@ -32,8 +32,10 @@ pub const CPU_VENT: u32 = 20;
 pub const GPU_VUELTAS: u32 = 21;
 pub const DISCO_TEMP: u32 = 22;
 pub const BOMBA: u32 = 23;
-/// Los grados que hace fuera; el nombre del dato es cómo está el cielo.
+/// Los grados que hace fuera; el nombre del dato es cómo está el cielo. Va en su recuadro o en los temas.
 pub const TIEMPO: u32 = 24;
+/// No es un dato: si en el recuadro del tiempo sale también mañana.
+pub const MANANA: u32 = 25;
 /// Más la letra: C: es 34.
 pub const DISCOS: u32 = 32;
 
@@ -50,6 +52,8 @@ pub struct Dato {
     /// Lo llena que va la barra, de 0 a 1. Sin barra si no hay un máximo con que comparar.
     pub parte: Option<f64>,
     pub alerta: bool,
+    /// Solo en TIEMPO.
+    pub tiempo: Option<Tiempo>,
 }
 
 /// Todos los que hay en este PC, en el orden en que se ven.
@@ -59,7 +63,7 @@ pub fn catalogo() -> &'static [u32] {
         let mut t = vec![CPU, CPU_TEMP, CPU_GHZ, CPU_W, CPU_V, CPU_VENT, BOMBA, GPU, GPU_TEMP, GPU_GHZ, GPU_W, GPU_V, GPU_VENT, GPU_VUELTAS, VRAM, RAM, RAM_GB, DISCO_TEMP];
         // shortcut: un disco que se conecte después no sale hasta reiniciar el programa
         t.extend(discos().map(|d| DISCOS + d));
-        t.extend([BAJADA, SUBIDA, VOLUMEN, TIEMPO]);
+        t.extend([BAJADA, SUBIDA, VOLUMEN]);
         t
     })
 }
@@ -105,7 +109,6 @@ pub fn etiqueta(id: u32) -> String {
         BAJADA => tr("Internet: bajada", "Network: download"),
         SUBIDA => tr("Internet: subida", "Network: upload"),
         VOLUMEN => tr("Volumen", "Volume"),
-        TIEMPO => tr("El tiempo que hace", "Weather"),
         _ => return format!("{} {}:", tr("Disco", "Disk"), letra(id)),
     }
     .into()
@@ -175,11 +178,12 @@ fn dato(id: u32, valor: Option<f64>) -> Dato {
         texto,
         parte: maximo.is_finite().then_some(v / maximo),
         alerta: v >= limite,
+        tiempo: None,
     }
 }
 
-fn con_cielo(d: Dato, cielo: &str) -> Dato {
-    Dato { nombre: cielo.to_uppercase(), ..d }
+fn con_cielo(t: Tiempo) -> Dato {
+    Dato { nombre: t.cielo.nombre(t.de_dia).into(), tiempo: Some(t), ..dato(TIEMPO, Some(t.grados)) }
 }
 
 /// Valores inventados, para el editor y la vista previa.
@@ -205,7 +209,7 @@ pub fn ejemplo(vistos: u64) -> Vec<Dato> {
                 GPU_V => 0.85,
                 CPU_VENT | GPU_VUELTAS | BOMBA => 1150.0,
                 DISCO_TEMP => 41.0,
-                TIEMPO => return con_cielo(dato(id, Some(21.0)), tiempo::cielo(0, true)),
+                TIEMPO => return con_cielo(Tiempo { grados: 21.0, cielo: Cielo::Claro, de_dia: true, hoy: (12.0, 28.0), manana: (Cielo::Lluvia, 11.0, 19.0) }),
                 _ => 48.0,
             };
             dato(id, Some(v))
@@ -263,7 +267,7 @@ impl Lector {
                     BOMBA => sensores.as_ref().and_then(Sensores::bomba),
                     DISCO_TEMP => temperatura_disco(),
                     TIEMPO => match tiempo::leer() {
-                        Some(t) => return con_cielo(dato(id, Some(t.grados)), t.cielo),
+                        Some(t) => return con_cielo(t),
                         None => None,
                     },
                     _ => disco(letra(id)),
@@ -282,7 +286,7 @@ mod tests {
     #[test]
     fn el_nombre_no_pisa_el_valor() {
         let l = Letras::new(1.0).unwrap();
-        for id in (CPU..=TIEMPO).chain([DISCOS + 22]) {
+        for id in (CPU..TIEMPO).chain([DISCOS + 22]) {
             let peores: &[f64] = match id {
                 CPU_GHZ | GPU_GHZ => &[5.7, 0.888],
                 CPU_W | GPU_W => &[450.0],
@@ -298,10 +302,6 @@ mod tests {
                 let (a, b) = (ancho(&d.nombre, &l.peq), ancho(&d.texto, &l.num));
                 assert!(a + b + 8.0 <= hueco, "{} {}: {a} + {b}", d.nombre, d.texto);
             }
-        }
-        for codigo in 0..100 {
-            let d = con_cielo(dato(TIEMPO, Some(-18.0)), tiempo::cielo(codigo, codigo > 0));
-            assert!(ancho(&d.nombre, &l.peq) + ancho(&d.texto, &l.num) + 8.0 <= 272.0, "{}", d.nombre);
         }
         assert_eq!(dato(BAJADA, Some(999_500.0)).texto, decimal(1.0, "MB/s"));
         assert!(dato(DISCOS + 2, Some(91.0)).alerta && !dato(GPU, Some(100.0)).alerta);

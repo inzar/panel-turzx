@@ -97,8 +97,8 @@ variable de entorno `PANEL_TURZX_IDIOMA` en `es` o `en`.
 - De los temas aún no se ven algunas animaciones; al añadir uno se avisa de lo que
   falta. Los temas y sus letras no vienen con el programa: son de sus autores.
 - El tiempo que hace viene de [open-meteo.com](https://open-meteo.com) (datos CC BY 4.0). Solo se le consulta si escribes una
-  ciudad en los ajustes y tienes ese dato a la vista, y solo se le manda la ciudad. Si hay varias con el mismo nombre, añade
-  el país: «Córdoba, España».
+  ciudad en los ajustes y tienes su recuadro a la vista, y solo se le manda la ciudad. Se escribe «ciudad, región, país»; la
+  región y el país solo hacen falta si hay varias con el mismo nombre: «Córdoba, España».
 - Las fotos HEIC necesitan dos extensiones de Microsoft Store: *Extensiones de imagen HEIF* y *Extensiones de vídeo HEVC*.
 - Los vídeos se reproducen sin sonido.
 - `espejo.exe`, que copia una ventana en la pantalla, es experimental.

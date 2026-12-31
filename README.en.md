@@ -100,8 +100,8 @@ To force a language, set the environment variable `PANEL_TURZX_IDIOMA` to `en` o
 - In themes, some animations are not shown yet; you are told what is missing when
   you add one. Themes and their fonts are not included: they belong to their authors.
 - The weather comes from [open-meteo.com](https://open-meteo.com) (CC BY 4.0 data). It is only contacted if you type a city in
-  the settings and that stat is being shown, and only the city is sent. If several share the name, add the country:
-  “Córdoba, Spain”.
+  the settings and its box is being shown, and only the city is sent. Type “city, region, country”; region and country are
+  only needed if several cities share the name: “Córdoba, Spain”.
 - HEIC photos need two extensions from the Microsoft Store: *HEIF Image Extensions* and *HEVC Video Extensions*.
 - Videos play without sound.
 - `espejo.exe`, which mirrors a window on the screen, is experimental.

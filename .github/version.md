@@ -6,7 +6,8 @@ Panel y vídeos para la pantalla USB TURZX / Turing de 8,8". Software libre (GPL
 
 - **Pase de fotos más completo:** ordenar arrastrando las miniaturas, quitar y añadir fotos, GIF que se mueven y fotos HEIC del
   iPhone.
-- **El tiempo que hace:** escribe tu ciudad en los ajustes y marca ese dato. Viene de open-meteo.com; solo se le manda la ciudad.
+- **El tiempo que hace:** tiene su propio recuadro, con un dibujo animado, la mínima y la máxima y, si quieres, mañana. Escribe en los ajustes ciudad, región, país. Viene de open-meteo.com; solo se
+  le manda la ciudad.
 - **Más datos del PC:** voltajes, vueltas de los ventiladores, bomba de agua, RAM en GB y temperatura del disco.
 - **Temas del programa original más fieles:** gráficas, agujas, el tiempo, y barras a trozos, con degradado y con contorno.
 - **Cancelar también la subida** de un vídeo, no solo la conversión.
@@ -36,7 +37,8 @@ Panel and videos for the 8.8" TURZX / Turing USB screen. Free software (GPL-3.0-
 
 - **A more complete photo slideshow:** reorder by dragging the thumbnails, remove and add photos, moving GIFs and iPhone HEIC
   photos.
-- **The weather:** type your city in the settings and tick that stat. It comes from open-meteo.com; only the city is sent.
+- **The weather:** it has its own box, with an animated drawing, the low and high and, if you like, tomorrow. Type city, region, country in the settings. It comes from open-meteo.com; only the city
+  is sent.
 - **More PC stats:** voltages, fan speeds, water pump, RAM in GB and disk temperature.
 - **Themes from the original program look closer to it:** charts, hands, the weather, and segmented, gradient and outlined bars.
 - **Uploads can be cancelled too**, not just conversions.

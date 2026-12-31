@@ -493,6 +493,17 @@ mod tests {
         let fps = (p.fotogramas().unwrap() - cuadros) as f64 / t0.elapsed().as_secs_f64();
         println!("solo a {solo:.1} fps, con datos a {fps:.1} fps");
         assert!(fps > solo * 0.95);
+        // el dibujo animado del tiempo: poco, pero seguido
+        let (cuadros, t0, mut n) = (p.fotogramas().unwrap(), Instant::now(), 0);
+        while t0.elapsed() < Duration::from_secs(8) {
+            n += 1;
+            image::imageops::replace(&mut img, &RgbImage::from_pixel(100, 100, Rgb([255, (n * 40 % 256) as u8, 60])), 300, 200);
+            assert!(p.parcial(&img, (300, 200, 400, 300)).unwrap(), "la pantalla pidió repetir");
+            sleep(Duration::from_millis(40));
+        }
+        let fps = (p.fotogramas().unwrap() - cuadros) as f64 / t0.elapsed().as_secs_f64();
+        println!("animación a {:.1} por segundo, vídeo a {fps:.1} fps", n as f64 / 8.0);
+        assert!(fps > solo * 0.95);
     }
 
     #[test]

@@ -227,9 +227,7 @@ fn escrito(d: Option<&Dato>, id: u32, unidad: bool) -> String {
         medidas::CPU_TEMP | medidas::GPU_TEMP | medidas::DISCO_TEMP => (v, "°"),
         medidas::CPU_W | medidas::GPU_W => (v, "W"),
         medidas::TIEMPO => {
-            let mut cielo = d.nombre.to_lowercase();
-            cielo.get_mut(..1).map(str::make_ascii_uppercase); // ninguno empieza con acento
-            return format!("{cielo}  {v:.0}°");
+            return format!("{}  {v:.0}°", d.nombre);
         }
         medidas::BAJADA | medidas::SUBIDA if unidad && v >= 999_500.0 => return format!("{:.1}MB/s", v / 1e6),
         medidas::BAJADA | medidas::SUBIDA => (en_original(id, v), "KB/s"),
@@ -873,7 +871,7 @@ mod tests {
 
     #[test]
     fn valores_y_posturas() {
-        let d = |id, v| Dato { id, valor: Some(v), nombre: String::new(), texto: String::new(), parte: None, alerta: false };
+        let d = |id, v| Dato { id, valor: Some(v), nombre: String::new(), texto: String::new(), parte: None, alerta: false, tiempo: None };
         let ver = |id, v, unidad| escrito(Some(&d(id, v)), id, unidad);
         assert_eq!(ver(medidas::CPU_GHZ, 3.16, true), "3160M");
         assert_eq!(ver(medidas::CPU_TEMP, 61.2, true), "61°");
@@ -916,7 +914,7 @@ mod tests {
         let pintar = |sentido, trozos, hasta, contorno| {
             let barra = Pieza::Barra { dato: Some(1), zona: [10, 10, 40, 40], sentido, borde: 1, radio: 0, color: rojo, hasta, trozos, fondo: None, contorno };
             let t = Tema { fondo: RgbImage::new(60, 60), piezas: vec![barra], video: None, pide_video: String::new(), vistos: 0, letras: vec![], faltan: vec![] };
-            t.dibujar(&SYSTEMTIME::default(), &[Dato { id: 1, valor: None, nombre: String::new(), texto: String::new(), parte: Some(0.6), alerta: false }])
+            t.dibujar(&SYSTEMTIME::default(), &[Dato { id: 1, valor: None, nombre: String::new(), texto: String::new(), parte: Some(0.6), alerta: false, tiempo: None }])
         };
         let negro = Rgb([0; 3]);
         // desde cada lado: un trozo entero, el hueco, y el último cortado donde acaba el dato
@@ -958,7 +956,7 @@ mod tests {
         g = Grafica { dato: Some(medidas::CPU_GHZ), zona: [0, 0, 40, 20], paso: 10, historia: VecDeque::new(), ..g };
         let mut t = Tema { fondo: RgbImage::new(1, 1), piezas: vec![Pieza::Grafica(g)], video: None, pide_video: String::new(), vistos: 0, letras: vec![], faltan: vec![] };
         for v in 1..50 {
-            t.apuntar(&[Dato { id: medidas::CPU_GHZ, valor: Some(v as f64), nombre: String::new(), texto: String::new(), parte: None, alerta: false }]);
+            t.apuntar(&[Dato { id: medidas::CPU_GHZ, valor: Some(v as f64), nombre: String::new(), texto: String::new(), parte: None, alerta: false, tiempo: None }]);
         }
         let Pieza::Grafica(g) = &t.piezas[0] else { unreachable!() };
         assert_eq!((g.historia.len(), g.historia[0], g.historia[1]), (6, 49_000.0, 48_000.0));
